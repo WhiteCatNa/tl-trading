@@ -1,0 +1,27 @@
+# Extends / overrides default.yaml for training runs
+defaults: configs/default.yaml
+
+train:
+  seed: 42
+  total_timesteps: 500000
+  n_envs: 4
+  train_ratio: 0.8
+  n_steps: 2048
+  batch_size: 128
+  n_epochs: 10
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_range: 0.2
+  learning_rate: 0.0003
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  lstm_hidden_size: 128
+  n_lstm_layers: 1
+  enable_critic_lstm: true
+  net_arch_pi: [128, 64]
+  net_arch_vf: [128, 64]
+  device: auto
+  checkpoint_freq: 50000
+  eval_freq: 25000
+  tb_log: logs/tb

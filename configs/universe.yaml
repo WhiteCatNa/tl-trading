@@ -1,0 +1,23 @@
+# Top-N OKX USDT perpetual swaps
+# okx_id: OKX instId; ccxt_symbol: unified ccxt symbol
+symbols:
+  - okx_id: BTC-USDT-SWAP
+    ccxt_symbol: BTC/USDT:USDT
+  - okx_id: ETH-USDT-SWAP
+    ccxt_symbol: ETH/USDT:USDT
+  - okx_id: SOL-USDT-SWAP
+    ccxt_symbol: SOL/USDT:USDT
+  - okx_id: XRP-USDT-SWAP
+    ccxt_symbol: XRP/USDT:USDT
+  - okx_id: DOGE-USDT-SWAP
+    ccxt_symbol: DOGE/USDT:USDT
+  - okx_id: BNB-USDT-SWAP
+    ccxt_symbol: BNB/USDT:USDT
+  - okx_id: ADA-USDT-SWAP
+    ccxt_symbol: ADA/USDT:USDT
+  - okx_id: AVAX-USDT-SWAP
+    ccxt_symbol: AVAX/USDT:USDT
+  - okx_id: LINK-USDT-SWAP
+    ccxt_symbol: LINK/USDT:USDT
+  - okx_id: DOT-USDT-SWAP
+    ccxt_symbol: DOT/USDT:USDT

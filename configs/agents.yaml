@@ -1,0 +1,40 @@
+system:
+  enable_momentum: true
+  enable_mean_reversion: true
+  enable_funding: false
+  enable_quality: true
+  enable_rl: true
+  enable_regime: true
+  adaptive_meta: true
+  corr_penalty: 0.65
+  meta_shrink: 0.05
+  # CRITICAL for profitability at 1H: do NOT fully rebalance every bar
+  rebalance_alpha: 0.18
+  min_rebalance_l1: 0.12
+  vol_target: null
+  rebuild_features: false
+  refresh_data: false
+
+  agent_prior:
+    momentum: 0.40
+    mean_reversion: 0.05
+    quality: 0.25
+    rl: 0.30
+    funding: 0.0
+
+# Wired into RiskAgent.setup via run_system / paper_trade
+risk:
+  max_gross: 1.0
+  max_weight: 0.25
+  max_daily_loss_pct: 3.0
+  max_net: 0.05
+  corr_compress: true
+  corr_thresh: 0.70
+  max_cluster_share: 0.45
+
+execution:
+  dry_run: true
+  order_type: market
+
+monitor:
+  log_dir: logs/agents

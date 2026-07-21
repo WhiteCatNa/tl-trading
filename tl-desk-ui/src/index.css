@@ -1,0 +1,91 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 40 20% 98%;
+    --foreground: 30 10% 8%;
+    --card: 40 25% 99%;
+    --card-foreground: 30 10% 8%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 30 10% 8%;
+    --primary: 212 68% 50%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 40 12% 94%;
+    --secondary-foreground: 30 10% 18%;
+    --muted: 40 10% 94%;
+    --muted-foreground: 30 6% 40%;
+    --accent: 40 14% 92%;
+    --accent-foreground: 30 10% 12%;
+    --destructive: 0 72% 58%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 35 12% 88%;
+    --input: 35 12% 88%;
+    --ring: 212 68% 50%;
+    --radius: 0.65rem;
+    --surface-chart: #fcfcfb;
+    --ink-1: #0b0b0b;
+    --ink-2: #52514e;
+    --series-1: #2a78d6;
+    --series-2: #eb6834;
+    --series-3: #1baf7a;
+    --series-4: #4a3aa7;
+    --div-neg: #e34948;
+    --div-pos: #2a78d6;
+  }
+
+  .dark {
+    --background: 30 8% 7%;
+    --foreground: 40 15% 96%;
+    --card: 30 8% 9%;
+    --card-foreground: 40 15% 96%;
+    --popover: 30 8% 9%;
+    --popover-foreground: 40 15% 96%;
+    --primary: 212 78% 56%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 30 6% 14%;
+    --secondary-foreground: 40 12% 92%;
+    --muted: 30 6% 14%;
+    --muted-foreground: 35 8% 62%;
+    --accent: 30 6% 16%;
+    --accent-foreground: 40 12% 94%;
+    --destructive: 0 55% 42%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 30 6% 18%;
+    --input: 30 6% 18%;
+    --ring: 212 78% 56%;
+    --surface-chart: #1a1a19;
+    --ink-1: #ffffff;
+    --ink-2: #c3c2b7;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #9085e9;
+    --div-neg: #e66767;
+    --div-pos: #3987e5;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: "IBM Plex Sans", "Source Han Sans SC", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
+  }
+  h1, h2, h3 {
+    font-family: "IBM Plex Serif", "Source Han Serif SC", "Noto Serif SC", ui-serif, Georgia, serif;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* Chart surface */
+.viz-root {
+  color-scheme: light;
+  background: var(--surface-chart);
+}
+.dark .viz-root {
+  color-scheme: dark;
+}
