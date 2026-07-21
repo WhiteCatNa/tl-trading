@@ -1,0 +1,34 @@
+# LSTM-PPO-CNN full AI control training overrides
+defaults: configs/default.yaml
+
+train:
+  seed: 42
+  total_timesteps: 80000
+  n_envs: 2
+  train_ratio: 0.8
+  n_steps: 1024
+  batch_size: 128
+  n_epochs: 8
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_range: 0.2
+  learning_rate: 0.0003
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  lstm_hidden_size: 128
+  n_lstm_layers: 1
+  enable_critic_lstm: true
+  net_arch_pi: [128, 64]
+  net_arch_vf: [128, 64]
+  device: auto
+  checkpoint_freq: 40000
+  eval_freq: 20000
+  tb_log: logs/tb
+  # custom extractor knobs (read by trainer)
+  extractor_hidden: 64
+  cnn_channels: 64
+
+env:
+  rebalance_alpha: 0.18
+  min_rebalance_l1: 0.12

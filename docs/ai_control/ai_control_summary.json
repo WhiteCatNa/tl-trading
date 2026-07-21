@@ -1,0 +1,59 @@
+{
+  "full_ai": {
+    "n_steps": 963,
+    "total_return": -0.0420554320134765,
+    "final_equity": 9579.445679865235,
+    "sharpe": -3.51915241600124,
+    "sortino": -4.806013057791555,
+    "max_drawdown": 0.05761397518917608,
+    "calmar": -0.7299519235634593,
+    "avg_turnover": 0.13470469998178897,
+    "avg_net_exposure": 7.536218371832653e-20,
+    "avg_gross_exposure": 1.0,
+    "abs_avg_net": 2.4362391534556646e-17,
+    "mode": "full_ai_lstm_ppo_cnn",
+    "start": 8667,
+    "end": 9630,
+    "model": "models/ppo_lstm_cnn_20260721_161924.zip",
+    "cost_controls": true,
+    "rebalance_alpha": 0.18,
+    "min_rebalance_l1": 0.12
+  },
+  "rules_baseline": {
+    "n_steps": 963,
+    "total_return": 0.0744374688486622,
+    "final_equity": 10744.374688486621,
+    "sharpe": 4.955780794832198,
+    "sortino": 7.516330935406268,
+    "max_drawdown": 0.02710565788599711,
+    "calmar": 2.7461967225343344,
+    "avg_turnover": 0.05570961408844987,
+    "avg_net_exposure": -6.757249846851257e-15,
+    "avg_gross_exposure": 0.9193217717558787,
+    "abs_avg_net": 8.779810985879704e-14,
+    "start": 8667,
+    "end": 9630,
+    "split": "test",
+    "agents": [
+      "momentum",
+      "mean_reversion",
+      "quality"
+    ],
+    "mode": "multi_agent",
+    "avg_agent_weights": {
+      "momentum": 0.6701797978910821,
+      "quality": 0.29148807540441724,
+      "mean_reversion": 0.038332126704500605
+    }
+  },
+  "figures": [
+    "logs/ai_control/figures/feature_process.png",
+    "logs/ai_control/figures/feature_timeline.png"
+  ],
+  "model": "models/ppo_lstm_cnn_20260721_161924.zip",
+  "panel": "data/features/panel_1H.parquet",
+  "split": "test",
+  "note": "Research / paper only. Not investment advice.",
+  "delta_total_return_ai_minus_rules": -0.1164929008621387,
+  "delta_sharpe_ai_minus_rules": -8.474933210833438
+}

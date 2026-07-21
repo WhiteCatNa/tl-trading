@@ -80,6 +80,16 @@ python scripts/run_system.py --mode backtest --no-rl          # 仅规则 agents
 cp logs/dashboard/latest.json tl-desk-ui/public/dashboard.json
 cd tl-desk-ui && pnpm install && pnpm dev
 # 浏览器打开 http://127.0.0.1:5173
+
+# 8) ★ 全 AI 控盘（LSTM-PPO-CNN，关闭规则 agents）+ 特征过程可视化
+python scripts/run_ai_control.py --config configs/train_ppo_cnn.yaml --timesteps 80000 --split test
+# 输出：logs/ai_control/ai_control_summary.json
+#       logs/ai_control/figures/feature_process.png
+#       logs/ai_control/figures/feature_timeline.png
+# 仅用已有模型重跑：
+python scripts/run_ai_control.py --skip-train --model models/ppo_lstm_cnn_XXXX.zip
+# 多 Agent 栈里「只开 RL」：
+python scripts/run_system.py --mode backtest --agents-config configs/agents_ai_only.yaml --model models/ppo_lstm_cnn_XXXX.zip
 ```
 
 ## 配置
@@ -89,7 +99,9 @@ cd tl-desk-ui && pnpm install && pnpm dev
 | `configs/default.yaml` | 全局：周期、费率、环境、paper 风控 |
 | `configs/universe.yaml` | Top-N 币池（BTC/ETH/SOL/...） |
 | `configs/train_ppo.yaml` | PPO/LSTM 超参 |
+| `configs/train_ppo_cnn.yaml` | LSTM-PPO-CNN 训练（截面 CNN 编码器） |
 | `configs/agents.yaml` | 多 Agent 开关、prior、风控 |
+| `configs/agents_ai_only.yaml` | 全 AI：仅 RL + 风控/执行 |
 | `.env.example` | OKX Demo 密钥模板 |
 
 复制环境变量：

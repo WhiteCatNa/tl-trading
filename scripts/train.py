@@ -24,17 +24,25 @@ def main(argv: list[str] | None = None) -> int:
         "--custom-extractor",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Use SharedCrossSectionalExtractor (default: on)",
+        help="Use custom cross-sectional extractor (default: on)",
+    )
+    parser.add_argument(
+        "--extractor",
+        choices=["attn", "cnn", "none"],
+        default="attn",
+        help="attn=SharedCrossSectional, cnn=CNNCrossSectional (LSTM-PPO-CNN)",
     )
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
     setup_logging(log_dir=cfg.log_dir)
+    extractor = "none" if not args.custom_extractor else args.extractor
     out = train_ppo(
         cfg,
         panel_path=args.panel,
         total_timesteps=args.timesteps,
-        use_custom_extractor=bool(args.custom_extractor),
+        use_custom_extractor=bool(args.custom_extractor) and extractor != "none",
+        extractor=extractor if extractor != "none" else "attn",
     )
     print(f"Model saved: {out}")
     return 0
