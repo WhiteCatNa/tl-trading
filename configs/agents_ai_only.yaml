@@ -1,0 +1,39 @@
+# Pure full-AI control stack: only RL agent + risk/execution
+system:
+  enable_momentum: false
+  enable_mean_reversion: false
+  enable_funding: false
+  enable_quality: false
+  enable_rl: true
+  enable_regime: false
+  adaptive_meta: false
+  corr_penalty: 0.0
+  meta_shrink: 0.0
+  rebalance_alpha: 0.18
+  min_rebalance_l1: 0.12
+  vol_target: null
+  rebuild_features: false
+  refresh_data: false
+
+  agent_prior:
+    rl: 1.0
+    momentum: 0.0
+    mean_reversion: 0.0
+    quality: 0.0
+    funding: 0.0
+
+risk:
+  max_gross: 1.0
+  max_weight: 0.30
+  max_daily_loss_pct: 5.0
+  max_net: 0.08
+  corr_compress: true
+  corr_thresh: 0.75
+  max_cluster_share: 0.55
+
+execution:
+  dry_run: true
+  order_type: market
+
+monitor:
+  log_dir: logs/agents

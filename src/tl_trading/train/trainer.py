@@ -91,6 +91,8 @@ def train_ppo(
     panel_path: str | Path | None = None,
     total_timesteps: int | None = None,
     use_custom_extractor: bool = False,
+    extractor: str = "attn",
+    model_prefix: str | None = None,
 ) -> Path:
     from sb3_contrib import RecurrentPPO
 
@@ -132,20 +134,25 @@ def train_ppo(
         enable_critic_lstm=cfg.train.enable_critic_lstm,
         net_arch=dict(pi=list(cfg.train.net_arch_pi), vf=list(cfg.train.net_arch_vf)),
     )
+    extractor_kind = (extractor or "attn").lower()
     if use_custom_extractor:
-        from tl_trading.models.policies import SharedCrossSectionalExtractor
+        from tl_trading.models.policies import build_features_extractor_kwargs
 
         n_assets = panel["features"].shape[1]
         n_features = panel["features"].shape[2]
-        policy_kwargs.update(
-            features_extractor_class=SharedCrossSectionalExtractor,
-            features_extractor_kwargs=dict(
-                n_assets=n_assets,
-                n_features=n_features,
-                hidden=64,
-                attn_hidden=32,
-            ),
+        cls, kwargs = build_features_extractor_kwargs(
+            extractor_kind,
+            n_assets=n_assets,
+            n_features=n_features,
+            hidden=int(getattr(cfg.train, "extractor_hidden", 64) or 64),
+            attn_hidden=32,
+            cnn_channels=int(getattr(cfg.train, "cnn_channels", 64) or 64),
         )
+        policy_kwargs.update(
+            features_extractor_class=cls,
+            features_extractor_kwargs=kwargs,
+        )
+        logger.info("Features extractor: {} kwargs={}", cls.__name__, kwargs)
 
     device = cfg.train.device
     model = RecurrentPPO(
@@ -171,28 +178,36 @@ def train_ppo(
     Path(cfg.model_dir).mkdir(parents=True, exist_ok=True)
     Path(cfg.log_dir).mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    prefix = model_prefix or ("ppo_lstm_cnn" if extractor_kind in ("cnn", "cnn_cs", "lstm_ppo_cnn") else "ppo_lstm")
     ckpt_dir = Path(cfg.model_dir) / f"ckpt_{ts}"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_cb = CheckpointCallback(
         save_freq=max(cfg.train.checkpoint_freq // max(cfg.train.n_envs, 1), 1),
         save_path=str(ckpt_dir),
-        name_prefix="ppo_lstm",
+        name_prefix=prefix,
     )
 
     steps = int(total_timesteps or cfg.train.total_timesteps)
-    logger.info("Training RecurrentPPO for {} timesteps on device={} ...", steps, device)
+    logger.info(
+        "Training RecurrentPPO ({}) for {} timesteps on device={} ...",
+        prefix,
+        steps,
+        device,
+    )
     model.learn(total_timesteps=steps, callback=checkpoint_cb, progress_bar=False)
 
-    out = Path(cfg.model_dir) / f"ppo_lstm_{ts}.zip"
+    out = Path(cfg.model_dir) / f"{prefix}_{ts}.zip"
     model.save(str(out))
-    # save split meta
-    meta_path = Path(cfg.model_dir) / f"ppo_lstm_{ts}_meta.npz"
+    meta_path = Path(cfg.model_dir) / f"{prefix}_{ts}_meta.npz"
     np.savez(
         meta_path,
         train_end=split.train_end,
         val_end=split.val_end,
         test_end=split.test_end,
         symbols=np.asarray(panel["symbols"]),
+        extractor=np.asarray(extractor_kind),
+        n_features=panel["features"].shape[2],
+        n_assets=panel["features"].shape[1],
     )
     logger.info("Saved model → {}", out)
     env.close()
