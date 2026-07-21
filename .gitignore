@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+
+# Data & models (large artifacts)
+data/raw/
+data/features/
+models/**/*.zip
+models/**/*.pt
+models/ckpt_*/
+logs/
+*.parquet
+*.npz
+
+# Frontend
+tl-desk-ui/node_modules/
+tl-desk-ui/dist/
+tl-desk-ui/.parcel-cache/
+tl-desk-ui/public/dashboard.json
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+
+# Jupyter
+.ipynb_checkpoints/

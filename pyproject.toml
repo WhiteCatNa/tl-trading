@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tl-trading"
+version = "0.1.0"
+description = "OKX multi-coin cross-sectional market-neutral LSTM-PPO trading system"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "tl-trading" }]
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "pyarrow>=14.0",
+  "ccxt>=4.2",
+  "requests>=2.31",
+  "PyYAML>=6.0",
+  "pydantic>=2.5",
+  "pydantic-settings>=2.1",
+  "python-dotenv>=1.0",
+  "loguru>=0.7",
+  "gymnasium>=0.29",
+  "torch>=2.1",
+  "stable-baselines3>=2.2",
+  "sb3-contrib>=2.2",
+  "tensorboard>=2.15",
+  "matplotlib>=3.8",
+  "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "ruff>=0.1"]
+
+[project.scripts]
+tl-collect = "scripts.collect_data:main"
+tl-features = "scripts.build_features:main"
+tl-train = "scripts.train:main"
+tl-backtest = "scripts.backtest:main"
+tl-paper = "scripts.paper_trade:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

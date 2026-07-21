@@ -1,0 +1,63 @@
+universe_file: configs/universe.yaml
+timeframe: 1H
+lookback_days: 730          # ~2 years — pull more history
+seq_len: 32
+target_gross: 1.0
+fee_bps: 5.0
+slippage_bps: 2.0
+episode_len: 720
+data_dir: data
+raw_dir: data/raw
+feature_dir: data/features
+model_dir: models
+log_dir: logs
+
+features:
+  # multi-horizon mom: 1h reverse + 6/24/72/168h trend
+  ret_windows: [1, 6, 24, 72, 168]
+  vol_window: 24
+  rsi_window: 14
+  use_funding: false        # removed from model by default
+  cs_method: zscore
+
+env:
+  # profit-primary reward; punish DD / churn / sharpe damage
+  reward_turnover_coef: 0.05
+  reward_dd_coef: 0.35
+  reward_sharpe_coef: 0.15
+  reward_vol_pen_coef: 0.08
+  reward_factor_align_coef: 0.02
+  factor_align_name: resid_mom_24
+  use_funding_pnl: false
+  rebalance_alpha: 0.25
+  min_rebalance_l1: 0.08
+  initial_equity: 10000.0
+  random_start: true
+
+train:
+  seed: 42
+  total_timesteps: 300000
+  n_envs: 4
+  train_ratio: 0.8
+  n_steps: 1024
+  batch_size: 128
+  n_epochs: 10
+  gamma: 0.99
+  learning_rate: 0.0003
+  ent_coef: 0.01
+  lstm_hidden_size: 128
+  n_lstm_layers: 1
+  device: auto
+
+backtest:
+  fee_bps: 5.0
+  slippage_bps: 2.0
+  initial_equity: 10000.0
+
+paper:
+  poll_seconds: 60
+  max_gross: 1.0
+  max_weight: 0.25
+  max_daily_loss_pct: 3.0
+  order_type: market
+  dry_run: true
