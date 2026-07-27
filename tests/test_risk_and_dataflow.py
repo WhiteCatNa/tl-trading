@@ -116,6 +116,7 @@ def test_execution_rejects_dim_mismatch():
             "initial_equity": 10_000.0,
             "n_assets": 4,
             "symbols": [s.okx_id for s in cfg.symbols],
+            "offline_execution": True,
         }
     )
     bad = PortfolioDecision(
@@ -129,3 +130,126 @@ def test_execution_rejects_dim_mismatch():
         assert False, "expected ValueError"
     except ValueError as e:
         assert "weight dim" in str(e)
+
+
+def test_enforce_caps_preserves_dollar_neutrality():
+    """Clip loop must not leave bare clip with non-zero net."""
+    cfg = _cfg(6)
+    cfg.paper.max_weight = 0.08
+    cfg.paper.max_gross = 0.4
+    risk = RiskAgent(cfg)
+    risk.setup({"initial_equity": 10_000.0, "risk_cfg": {"max_weight": 0.08, "max_gross": 0.4, "max_net": 0.05}})
+    # heavily skewed scores → after clip, net would break if bare clip used
+    raw = np.array([5.0, 4.0, 3.0, -0.1, -0.1, -0.1])
+    w = project_market_neutral(raw, target_gross=1.0)
+    dec = PortfolioDecision(weights=w, gross=1.0, net=float(w.sum()), allowed=True)
+    out = risk.filter(dec)
+    assert abs(out.net) < 1e-8
+    assert np.all(np.abs(out.weights) <= 0.08 + 1e-8)
+    assert out.gross <= 0.4 + 1e-8
+
+
+def test_sync_equity_same_day_keeps_day_start():
+    cfg = _cfg()
+    risk = RiskAgent(cfg)
+    risk.setup({"initial_equity": 10_000.0})
+    # first broker seed establishes day_start at real equity (not cfg 10k)
+    risk.sync_equity(5_000.0)
+    assert abs(risk.state.day_start_equity - 5_000.0) < 1e-9
+    assert risk._broker_equity_seeded
+    # same day later: only equity moves, day_start holds
+    risk.sync_equity(4_800.0)
+    assert abs(risk.state.day_start_equity - 5_000.0) < 1e-9
+    assert abs(risk.state.equity - 4_800.0) < 1e-9
+    # force new calendar day
+    risk._calendar_day = "2000-01-01"
+    risk.sync_equity(4_700.0)
+    assert abs(risk.state.day_start_equity - 4_700.0) < 1e-9
+    assert abs(risk.state.equity - 4_700.0) < 1e-9
+
+
+def test_first_broker_seed_prevents_false_daily_loss_kill():
+    """cfg initial_equity=10k + demo equity=5k must not trigger 50% day-loss kill."""
+    cfg = _cfg()
+    cfg.paper.max_daily_loss_pct = 3.0
+    risk = RiskAgent(cfg)
+    risk.setup({"initial_equity": 10_000.0, "risk_cfg": {"max_daily_loss_pct": 3.0, "max_weight": 0.5}})
+    risk.sync_equity(5_000.0)
+    w = project_market_neutral(np.array([1.0, -1.0, 0.5, -0.5]), target_gross=1.0)
+    dec = PortfolioDecision(weights=w, gross=1.0, net=float(w.sum()), allowed=True)
+    out = risk.filter(dec)
+    assert out.allowed
+    assert not risk.state.killed
+    assert not any("daily loss" in r for r in out.reasons)
+
+
+def test_backtest_setup_is_offline_no_broker():
+    """Research setup must not open PaperBroker / hit OKX."""
+    from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+    from tl_trading.config import AppConfig, SymbolSpec
+
+    cfg = AppConfig()
+    cfg.symbols = [
+        SymbolSpec(okx_id=f"C{i}-USDT-SWAP", ccxt_symbol=f"C{i}/USDT:USDT") for i in range(4)
+    ]
+    cfg.timeframe = "1H"
+    cfg.backtest.initial_equity = 10_000.0
+    # minimal fake panel on disk is heavy; inject after construct
+    mas = MultiAgentSystem(
+        cfg,
+        system=SystemConfig(
+            enable_momentum=True,
+            enable_mean_reversion=False,
+            enable_quality=False,
+            enable_rl=False,
+            enable_regime=False,
+            enable_funding=False,
+            rebalance_alpha=0.18,
+            min_rebalance_l1=0.20,
+        ),
+        dry_run=True,
+        risk_cfg={"max_gross_notional": 0.0, "max_side_notional": 0.0, "max_name_notional": 0.0},
+    )
+    # stub feature path: call setup with offline by patching feature/data agents
+    import numpy as np
+
+    T, N, F = 30, 4, 3
+    panel = {
+        "features": np.random.default_rng(0).normal(size=(T, N, F)).astype(np.float32),
+        "feature_names": ["a", "b", "c"],
+        "returns": np.random.default_rng(1).normal(scale=0.01, size=(T, N)).astype(np.float32),
+        "funding": np.zeros((T, N), dtype=np.float32),
+        "symbols": [s.okx_id for s in cfg.symbols],
+        "timestamps": np.arange(T),
+    }
+
+    def _feat_setup(ctx):
+        ctx["panel"] = panel
+
+    mas.feature_agent.setup = _feat_setup  # type: ignore[method-assign]
+    mas.data_agent.setup = lambda ctx: None  # type: ignore[method-assign]
+    mas.setup(offline_execution=True)
+    assert mas.execution.offline is True
+    assert mas.execution.broker is None
+    assert mas._context.get("offline_execution") is True
+
+
+def test_meta_prev_from_book_reprojects_to_strategy_gross():
+    """Live book at risk-scaled gross must not seed meta at that gross (prevents thrash)."""
+    from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+    from tl_trading.config import AppConfig, SymbolSpec
+    from tl_trading.utils.math import project_market_neutral
+
+    cfg = AppConfig()
+    cfg.symbols = [
+        SymbolSpec(okx_id=f"C{i}-USDT-SWAP", ccxt_symbol=f"C{i}/USDT:USDT") for i in range(4)
+    ]
+    cfg.target_gross = 1.0
+    mas = MultiAgentSystem(cfg, system=SystemConfig(enable_regime=False), dry_run=True)
+    book = project_market_neutral(np.array([1.0, 0.5, -0.5, -1.0]), target_gross=0.4)
+    seeded = mas._meta_prev_from_book(book)
+    assert abs(float(np.sum(np.abs(seeded))) - 1.0) < 1e-6
+    assert abs(float(seeded.sum())) < 1e-8
+    # composition sign pattern preserved
+    assert np.sign(seeded[0]) == np.sign(book[0])
+    assert np.sign(seeded[-1]) == np.sign(book[-1])

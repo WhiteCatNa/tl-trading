@@ -96,7 +96,92 @@ def build_asset_features(
     out["vol_shock"] = volume_shock(volume, 48)
     # max drawdown of price path over 48h (quality/stress)
     roll_max = close.rolling(48, min_periods=12).max()
+    roll_min = close.rolling(48, min_periods=12).min()
     out["dd_48"] = close / roll_max - 1.0
+
+    # --- additional CS factors (causal rolling only) ---
+    # Momentum acceleration: intermediate vs longer horizon
+    if 24 in ret_windows and 72 in ret_windows:
+        out["mom_accel"] = out["mom_24"] - out["mom_72"]
+    elif "mom_24" in out.columns and "mom_6" in out.columns:
+        out["mom_accel"] = out["mom_24"] - out["mom_6"]
+
+    # Return skewness (lottery / crash asymmetry)
+    out["ret_skew_48"] = ret1.rolling(48, min_periods=16).skew()
+
+    # Lag-1 autocorrelation (trendiness vs chop)
+    out["ret_ac1_24"] = ret1.rolling(24, min_periods=12).corr(ret1.shift(1))
+
+    # Vol regime: short vol / long vol (>1 = expanding risk)
+    vol_s = rolling_vol(ret1, 6)
+    vol_l = rolling_vol(ret1, 48)
+    out["vol_ratio"] = vol_s / (vol_l + 1e-12)
+    out["neg_vol_ratio"] = -out["vol_ratio"]  # prefer calm / compressing vol when longing quality
+
+    # Position in 48h range: breakout proximity [-1 low, +1 high]
+    span = (roll_max - roll_min).replace(0, np.nan)
+    out["range_pos_48"] = 2.0 * (close - roll_min) / span - 1.0
+
+    # Range compression: narrow range = squeeze (then CS for expansion names)
+    out["range_compress"] = -span / close.replace(0, np.nan)
+
+    # Volume-price trend momentum (cumulative r*vol change)
+    vpt = (ret1 * volume).cumsum()
+    out["vpt_mom_24"] = vpt - vpt.shift(24)
+
+    # Upside participation: positive-bar volume share
+    pos = (ret1 > 0).astype(float)
+    out["up_vol_share"] = (pos * volume).rolling(24, min_periods=8).sum() / (
+        volume.rolling(24, min_periods=8).sum() + 1e-12
+    )
+
+    # Efficiency ratio (Kaufman): net move / path length
+    net = (close - close.shift(24)).abs()
+    path = ret1.abs().rolling(24, min_periods=8).sum()
+    out["efficiency_24"] = net / (path * close.shift(24).abs() + 1e-12)
+
+    # --- batch 2: risk-adjusted / microstructure-lite (still OHLCV-only, causal) ---
+    vol6 = rolling_vol(ret1, 6)
+    vol24 = out[f"vol_{vol_window}"]
+
+    # Risk-adjusted momentum (information-ratio style) — often more stable than raw mom
+    if "mom_24" in out.columns:
+        out["ir_mom_24"] = out["mom_24"] / (vol24 + 1e-12)
+    if "mom_72" in out.columns:
+        out["ir_mom_72"] = out["mom_72"] / (rolling_vol(ret1, 72) + 1e-12)
+
+    # Vol-scaled short-term reversal (stronger signal when move is large vs local vol)
+    out["rev_strength"] = -ret1 / (vol6 + 1e-12)
+
+    # Garman-Klass range vol proxy (H/L/O/C, causal at bar close)
+    open_px = df["open"].astype(float)
+    hl = np.log((high / low).replace(0, np.nan))
+    co = np.log((close / open_px.replace(0, np.nan)))
+    gk = 0.5 * hl**2 - (2.0 * np.log(2.0) - 1.0) * co**2
+    out["gk_vol"] = np.sqrt(gk.clip(lower=0.0).rolling(24, min_periods=8).mean())
+    out["neg_gk_vol"] = -out["gk_vol"]
+
+    # Candle body / wicks (cross-sectional structure)
+    body = (close - open_px).abs()
+    rng = (high - low).replace(0, np.nan)
+    out["body_ratio"] = body / rng
+    out["upper_wick"] = (high - np.maximum(close, open_px)) / rng
+    out["lower_wick"] = (np.minimum(close, open_px) - low) / rng
+    out["oc_ret"] = np.log((close / open_px.replace(0, np.nan)))
+
+    # Skip-style momentum: longer trend without intermediate (classic equity "skip month" lite)
+    if "mom_168" in out.columns and "mom_24" in out.columns:
+        out["mom_skip"] = out["mom_168"] - out["mom_24"]
+
+    # Breakout proximity: distance to 48h high (positive = near highs)
+    out["breakout_48"] = close / roll_max - 1.0
+
+    # Liquid momentum: prefer mom in more liquid names (CS will rank)
+    out["liq_mom_24"] = out.get("mom_24", log_returns(close, 24)) * out["neg_amihud"].clip(lower=-5, upper=5)
+
+    # Trend intensity: |mom| / path vol (directional conviction)
+    if "mom_24" in out.columns:
+        out["trend_intensity"] = out["mom_24"].abs() / (vol24 + 1e-12)
 
     if use_funding and "funding" in df.columns:
         out["funding"] = df["funding"].astype(float).fillna(0.0)
@@ -174,14 +259,43 @@ def factor_groups() -> dict[str, list[str]]:
             "mom_72",
             "mom_168",
             "mom_24_ex1",
+            "mom_accel",
+            "mom_skip",
+            "ir_mom_24",
+            "ir_mom_72",
             "resid_mom_24",
             "resid_mom_72",
             "rel_str_24",
+            "vpt_mom_24",
+            "efficiency_24",
+            "liq_mom_24",
+            "trend_intensity",
+            "breakout_48",
         ],
-        "reversal": ["ret_1", "resid_1"],
-        "risk": ["vol_24", "dvol_24", "neg_vol", "dd_48", "hl_range"],
-        "liquidity": ["amihud", "neg_amihud", "vol_shock"],
-        "quality": ["trend_consistency", "rsi"],
+        "reversal": ["ret_1", "resid_1", "ret_ac1_24", "rev_strength", "oc_ret"],
+        "risk": [
+            "vol_24",
+            "dvol_24",
+            "neg_vol",
+            "dd_48",
+            "hl_range",
+            "vol_ratio",
+            "neg_vol_ratio",
+            "ret_skew_48",
+            "range_compress",
+            "gk_vol",
+            "neg_gk_vol",
+        ],
+        "liquidity": ["amihud", "neg_amihud", "vol_shock", "up_vol_share"],
+        "quality": [
+            "trend_consistency",
+            "rsi",
+            "range_pos_48",
+            "efficiency_24",
+            "body_ratio",
+            "lower_wick",
+            "upper_wick",
+        ],
         "cross_asset": [
             "beta_mkt",
             "corr_mkt",

@@ -1,6 +1,6 @@
 universe_file: configs/universe.yaml
 timeframe: 1H
-lookback_days: 730          # ~2 years — pull more history
+lookback_days: 1095         # require three years of requested history for OOS validation
 seq_len: 32
 target_gross: 1.0
 fee_bps: 5.0
@@ -27,10 +27,11 @@ env:
   reward_sharpe_coef: 0.15
   reward_vol_pen_coef: 0.08
   reward_factor_align_coef: 0.02
-  factor_align_name: resid_mom_24
+  factor_align_name: ir_mom_24
   use_funding_pnl: false
-  rebalance_alpha: 0.25
-  min_rebalance_l1: 0.08
+  # fee 5 + slip 2: EMA α × L1 gate (goal scan: α=0.18, gate=0.20)
+  rebalance_alpha: 0.18
+  min_rebalance_l1: 0.20
   initial_equity: 10000.0
   random_start: true
 
@@ -55,9 +56,11 @@ backtest:
   initial_equity: 10000.0
 
 paper:
-  poll_seconds: 60
+  poll_seconds: 86400   # default rebalance cadence: 24h
   max_gross: 1.0
   max_weight: 0.25
   max_daily_loss_pct: 3.0
   order_type: market
   dry_run: true
+  min_notional_usdt: 10.0   # non-zero legs floor to ≥10 USDT
+  min_rebalance_l1: 0.20    # skip live orders if L1 vs exchange book < this

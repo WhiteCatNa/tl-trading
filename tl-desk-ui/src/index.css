@@ -71,21 +71,91 @@
   * {
     @apply border-border;
   }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
     font-family: "IBM Plex Sans", "Source Han Sans SC", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
   }
-  h1, h2, h3 {
+
+  /* Allow selection/caret only in real inputs */
+  input,
+  textarea,
+  select,
+  [contenteditable="true"],
+  .allow-select {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    cursor: text;
+  }
+
+  input,
+  textarea {
+    caret-color: hsl(var(--primary));
+  }
+
+  button,
+  a,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  h1,
+  h2,
+  h3 {
     font-family: "IBM Plex Serif", "Source Han Serif SC", "Noto Serif SC", ui-serif, Georgia, serif;
     letter-spacing: -0.02em;
   }
 }
 
-/* Chart surface */
+/* Fixed flex shell */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 100%;
+  overflow: hidden;
+}
+
+.app-header {
+  flex: 0 0 auto;
+  z-index: 30;
+}
+
+.app-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.app-footer {
+  flex: 0 0 auto;
+}
+
 .viz-root {
   color-scheme: light;
   background: var(--surface-chart);
 }
+
 .dark .viz-root {
   color-scheme: dark;
+}
+
+.hover-lift {
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.hover-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
 }

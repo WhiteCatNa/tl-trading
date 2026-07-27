@@ -26,7 +26,14 @@ def _cfg(n: int = 5) -> AppConfig:
 
 def test_meta_blend_neutral():
     cfg = _cfg(6)
-    meta = MetaAgent(cfg, adaptive=False)
+    # Explicit multi-agent prior (default Meta prior is pure momentum = MR weight 0)
+    meta = MetaAgent(
+        cfg,
+        adaptive=False,
+        prior={"momentum": 0.6, "mean_reversion": 0.4},
+        rebalance_alpha=1.0,
+        min_rebalance_l1=0.0,
+    )
     meta.setup({})
     n = 6
     s1 = SignalPacket("momentum", scores=np.arange(n, dtype=float), weights=project_market_neutral(np.arange(n, dtype=float)), confidence=1.0)
@@ -35,6 +42,7 @@ def test_meta_blend_neutral():
     assert abs(d.net) < 1e-7
     assert abs(d.gross - 1.0) < 1e-6
     assert set(d.agent_weights) == {"momentum", "mean_reversion"}
+    assert d.agent_weights["momentum"] > d.agent_weights["mean_reversion"]
 
 
 def test_risk_caps_weights():

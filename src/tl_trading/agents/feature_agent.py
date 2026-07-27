@@ -24,10 +24,22 @@ class FeatureAgent(BaseAgent):
         self.feature_names: list[str] = []
 
     def setup(self, context: dict[str, Any]) -> None:
+        offline = bool(context.get("offline_execution", False))
         force = bool(context.get("rebuild_features", False))
         path = Path(self.cfg.feature_dir) / f"panel_{self.cfg.timeframe}.parquet"
-        if force or (not path.with_suffix(".npz").exists()):
+        panel_path = path.with_suffix(".npz")
+        if offline and force:
+            raise RuntimeError("offline setup refuses rebuild_features; provide a prebuilt feature panel")
+        if not panel_path.exists():
+            if offline:
+                raise FileNotFoundError(
+                    f"offline setup requires prebuilt feature panel: {panel_path}"
+                )
             logger.info("[FeatureAgent] building feature panel ...")
+            build_and_save(self.cfg)
+            self.publish("features.built", {"path": str(path)})
+        elif force:
+            logger.info("[FeatureAgent] rebuilding feature panel ...")
             build_and_save(self.cfg)
             self.publish("features.built", {"path": str(path)})
         self.panel = load_panel(path)

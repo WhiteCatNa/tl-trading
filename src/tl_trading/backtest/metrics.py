@@ -9,31 +9,42 @@ from tl_trading.utils.math import annualize_factor
 
 
 def max_drawdown(equity: np.ndarray) -> float:
-    eq = np.asarray(equity, dtype=np.float64)
+    """Peak-to-trough drawdown on equity path. Non-finite equity dropped."""
+    eq = np.asarray(equity, dtype=np.float64).reshape(-1)
+    eq = eq[np.isfinite(eq)]
+    if eq.size < 2:
+        return 0.0
     peak = np.maximum.accumulate(eq)
     dd = (peak - eq) / np.maximum(peak, 1e-12)
-    return float(dd.max()) if len(dd) else 0.0
+    dd = dd[np.isfinite(dd)]
+    return float(dd.max()) if dd.size else 0.0
 
 
 def sharpe(returns: np.ndarray, periods_per_year: float) -> float:
-    r = np.asarray(returns, dtype=np.float64)
-    if len(r) < 2:
+    r = np.asarray(returns, dtype=np.float64).reshape(-1)
+    r = r[np.isfinite(r)]
+    if r.size < 2:
         return 0.0
-    mu, sd = r.mean(), r.std(ddof=1)
-    if sd < 1e-12:
+    mu, sd = float(r.mean()), float(r.std(ddof=1))
+    if not np.isfinite(mu) or not np.isfinite(sd) or sd < 1e-12:
         return 0.0
-    return float(mu / sd * np.sqrt(periods_per_year))
+    ppy = float(periods_per_year) if np.isfinite(float(periods_per_year)) and periods_per_year > 0 else 1.0
+    out = mu / sd * np.sqrt(ppy)
+    return float(out) if np.isfinite(out) else 0.0
 
 
 def sortino(returns: np.ndarray, periods_per_year: float) -> float:
-    r = np.asarray(returns, dtype=np.float64)
+    r = np.asarray(returns, dtype=np.float64).reshape(-1)
+    r = r[np.isfinite(r)]
     downside = r[r < 0]
-    if len(r) < 2 or len(downside) == 0:
+    if r.size < 2 or downside.size < 2:
         return 0.0
-    dstd = downside.std(ddof=1)
-    if dstd < 1e-12:
+    dstd = float(downside.std(ddof=1))
+    if not np.isfinite(dstd) or dstd < 1e-12:
         return 0.0
-    return float(r.mean() / dstd * np.sqrt(periods_per_year))
+    ppy = float(periods_per_year) if np.isfinite(float(periods_per_year)) and periods_per_year > 0 else 1.0
+    out = float(r.mean()) / dstd * np.sqrt(ppy)
+    return float(out) if np.isfinite(out) else 0.0
 
 
 def compute_metrics(
@@ -45,24 +56,59 @@ def compute_metrics(
     timeframe: str = "1H",
 ) -> dict:
     ppy = annualize_factor(timeframe)
-    eq = np.asarray(equity, dtype=np.float64)
-    total_return = float(eq[-1] / eq[0] - 1.0) if len(eq) > 1 and eq[0] != 0 else 0.0
+    eq = np.asarray(equity, dtype=np.float64).reshape(-1)
+    eq_f = eq[np.isfinite(eq)]
+    if eq_f.size > 1 and eq_f[0] != 0:
+        total_return = float(eq_f[-1] / eq_f[0] - 1.0)
+        if not np.isfinite(total_return):
+            total_return = 0.0
+        final_equity = float(eq_f[-1])
+    else:
+        total_return = 0.0
+        final_equity = float(eq_f[-1]) if eq_f.size else 0.0
     mdd = max_drawdown(eq)
     sh = sharpe(step_returns, ppy)
     so = sortino(step_returns, ppy)
-    calmar = float(total_return / mdd) if mdd > 1e-12 else 0.0
+    calmar = float(total_return / mdd) if mdd > 1e-12 and np.isfinite(total_return) else 0.0
+    if not np.isfinite(calmar):
+        calmar = 0.0
+
+    def _mean_finite(x: np.ndarray) -> float:
+        a = np.asarray(x, dtype=np.float64).reshape(-1)
+        a = a[np.isfinite(a)]
+        return float(a.mean()) if a.size else 0.0
+
+    to = np.asarray(turnovers, dtype=np.float64).reshape(-1)
+    nt = np.asarray(nets, dtype=np.float64).reshape(-1)
+    gr = np.asarray(grosses, dtype=np.float64).reshape(-1)
+    rets = np.asarray(step_returns, dtype=np.float64).reshape(-1)
+    n_steps = int(np.sum(np.isfinite(rets))) if rets.size else 0
+    years_observed = float(n_steps / ppy) if ppy > 0 else 0.0
+    initial_equity = float(eq_f[0]) if eq_f.size else 0.0
+    if years_observed > 0 and initial_equity > 0 and final_equity > 0:
+        annualized_return = float((final_equity / initial_equity) ** (1.0 / years_observed) - 1.0)
+    elif years_observed > 0 and final_equity <= 0:
+        annualized_return = -1.0
+    else:
+        annualized_return = 0.0
+    if not np.isfinite(annualized_return):
+        annualized_return = 0.0
+
     return {
-        "n_steps": int(len(step_returns)),
+        "n_steps": n_steps if n_steps else int(len(rets)),
         "total_return": total_return,
-        "final_equity": float(eq[-1]) if len(eq) else 0.0,
+        "annualized_return": annualized_return,
+        "cagr": annualized_return,
+        "years_observed": years_observed,
+        "final_equity": final_equity,
         "sharpe": sh,
         "sortino": so,
         "max_drawdown": mdd,
         "calmar": calmar,
-        "avg_turnover": float(np.mean(turnovers)) if len(turnovers) else 0.0,
-        "avg_net_exposure": float(np.mean(nets)) if len(nets) else 0.0,
-        "avg_gross_exposure": float(np.mean(grosses)) if len(grosses) else 0.0,
-        "abs_avg_net": float(np.mean(np.abs(nets))) if len(nets) else 0.0,
+        "avg_turnover": _mean_finite(to),
+        "avg_net_exposure": _mean_finite(nt),
+        "avg_gross_exposure": _mean_finite(gr),
+        "abs_avg_net": _mean_finite(np.abs(nt)) if nt.size else 0.0,
     }
 
 

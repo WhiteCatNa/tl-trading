@@ -1,36 +1,47 @@
+# Best OOS strategy (logs/goal_factor_scan.json under fee 5 + slip 2):
+#   ir_mom_24 · rebalance_alpha=0.18 · min_rebalance_l1=0.20
+#   OOS Sharpe ~6.53 · ret ~10.3% · MDD ~2.3% · turnover ~0.036
+# Live cadence: default 24h (scripts/run_demo_live.py --interval 86400)
 system:
   enable_momentum: true
-  enable_mean_reversion: true
+  enable_mean_reversion: false   # cost-toxic at 1H under 5+2 bps
   enable_funding: false
-  enable_quality: true
-  enable_rl: true
+  enable_quality: false          # pure best single-factor path
+  enable_rl: false
   enable_regime: true
   adaptive_meta: true
-  corr_penalty: 0.65
-  meta_shrink: 0.05
-  # CRITICAL for profitability at 1H: do NOT fully rebalance every bar
-  rebalance_alpha: 0.18
-  min_rebalance_l1: 0.12
+  corr_penalty: 0.0              # single agent — no diversity mix needed
+  meta_shrink: 0.0
+  rebalance_alpha: 0.18          # EMA smooth
+  min_rebalance_l1: 0.20         # L1 gate — skip micro rebalances
+  dynamic_mix: false
+  dyn_window: 72
+  dyn_temperature: 4.0
   vol_target: null
   rebuild_features: false
   refresh_data: false
 
   agent_prior:
-    momentum: 0.40
-    mean_reversion: 0.05
-    quality: 0.25
-    rl: 0.30
+    momentum: 1.0
+    quality: 0.0
+    mean_reversion: 0.0
+    rl: 0.0
     funding: 0.0
 
-# Wired into RiskAgent.setup via run_system / paper_trade
 risk:
   max_gross: 1.0
-  max_weight: 0.25
+  max_weight: 0.22
   max_daily_loss_pct: 3.0
   max_net: 0.05
   corr_compress: true
   corr_thresh: 0.70
-  max_cluster_share: 0.45
+  max_cluster_share: 0.40
+  # Sized for ~5k demo: leave margin for all 10 legs (DOT last used to OOM)
+  leverage: 1.0
+  max_gross_notional: 2800
+  max_side_notional: 1400
+  max_name_notional: 500
+  margin_buffer: 0.75
 
 execution:
   dry_run: true

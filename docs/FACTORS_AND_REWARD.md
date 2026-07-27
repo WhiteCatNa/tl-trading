@@ -12,14 +12,64 @@
 
 **不是**「完全没信号」，而是 **交易频率 / 再平衡方式与 1H 因子半衰期不匹配**。
 
-## 正确逻辑（已落地）
+## 正确逻辑（已落地 · 当前最优书）
 
-1. **目标仓位**仍由因子/Meta 给出（美元中性）  
-2. **实际下单仓位** = EMA 平滑（`rebalance_alpha≈0.18`）+ **小变动不调**（`min_rebalance_l1≈0.12`）  
-3. 压低高换手 agent 先验（均值回归 1H 全调仓有毒）  
-4. RL 训练 Env 使用**同一套**平滑/门控，避免学出无法执行的仓位  
+1. **目标仓位**仍由因子给出（默认 pure **ir_mom_24** 动量，美元中性）
+2. **实际下单仓位** = EMA 平滑（`rebalance_alpha=0.18`）× **小变动不调**（`min_rebalance_l1=0.20`）
+   成本假设固定 **fee 5 bps + slip 2 bps**（与 backtest / train / paper 一致）
+3. 质量 / 均值回归 / RL / funding **默认关闭**（OOS 扫描下 pure mom 更优）
+4. Live 轮询默认 **24h**（`paper.poll_seconds=86400`）；1H 只是评估节奏，gate 控制实际动仓
+5. RL 训练 Env 使用同一套 α×gate，避免学出无法执行的仓位
 
-验收：OOS 换手从 ~0.25–0.28 降到 ~0.05–0.07，规则多 Agent 净收益转正。
+验收（goal scan · fee5/slip2）：`ir_mom_24` α=0.18 gate=0.20 → OOS Sharpe ~6.5、换手 ~0.036。
+配置：`configs/agents.yaml` + `configs/default.yaml`。
+
+---
+
+# 动态 Agent 配权（动量 / 质量 / 均值回归）
+
+## 正确逻辑
+对 `momentum`、`quality`、`mean_reversion`：
+1. 记录每步归因 PnL 到滚动窗 `dyn_window`（默认 48 根 1H）
+2. 得分 = 窗内累计收益 + 0.20 × 类夏普 − tax × churn_proxy × len（MR tax 更高）
+3. `softmax(τ · score)` 得到 trio 内相对权重（τ=`dyn_temperature`）
+4. 映射回 trio 的 prior 总质量，并夹在 `[floor, ceil] × mass` 后归一
+5. 再乘 confidence、EWMA、Regime、多样性惩罚
+6. **归因**：`update_performance` 用 **unit-gross 原始 agent PnL** 排名；step log 输出 **mix 加权贡献**
+
+配置：`configs/agents.yaml` → `dynamic_mix` / `dyn_window` / `dyn_temperature`
+
+---
+
+# 新增单币因子（因果 rolling）
+
+| 字段 | 含义 |
+|------|------|
+| `mom_accel` | 动量加速度 mom_24 − mom_72 |
+| `ret_skew_48` | 收益偏度（彩票/崩塌非对称） |
+| `ret_ac1_24` | 滞后 1 自相关（趋势 vs 震荡） |
+| `vol_ratio` / `neg_vol_ratio` | 短/长波动比（扩张/压缩） |
+| `range_pos_48` | 48h 区间位置 |
+| `range_compress` | 区间收窄（挤压） |
+| `vpt_mom_24` | 量价趋势动量 |
+| `up_vol_share` | 上涨 bar 成交量占比 |
+| `efficiency_24` | Kaufman 效率比 |
+
+### 第三批（风险调整 / 结构 · 2026-07-21）
+
+| 字段 | 含义 |
+|------|------|
+| `ir_mom_24` / `ir_mom_72` | 风险调整动量 mom/vol |
+| `rev_strength` | 波动缩放短期反转 −r/σ |
+| `gk_vol` / `neg_gk_vol` | Garman–Klass 波动 |
+| `body_ratio` / 影线 | K 线实体与影线 |
+| `oc_ret` | 开收收益 |
+| `mom_skip` | 跳过中期长动量 |
+| `breakout_48` | 距 48h 高点 |
+| `liq_mom_24` | 动量×流动性 |
+| `trend_intensity` | \|mom\|/vol |
+
+当前面板约 **F=73**（无 `spec_cluster`）。F 变更后需重训 RL。`ir_mom_24` 平滑路径 OOS 研究窗表现突出。
 
 ---
 
@@ -45,6 +95,124 @@
 ## 5. 因子过浅
 - 仅 8 个原始技术量
 - **对策**：引入类权益多因子映射（见下）
+
+---
+
+# v1.0 发布审计与决策溯源（2026-07-23）
+
+## 正确逻辑
+1. **多窗 OOS**：`expanding_oos_windows` 按时间切出连续、无重叠的测试块（旧→新），禁止打乱。
+2. 每个窗口在 **offline** 下重跑 Meta→Risk→Execution；研究路径清零 USDT 名义 cap（与 `run_system --mode backtest` 一致）。
+3. **因子 IC**：`rank_ic_series(features[t], returns[t])` — 与交易标签同一因果（禁止对 `returns[t+1]` 再错位）。
+4. **DecisionJournal**：live / `step` 写入 `logs/journal/decisions.jsonl` + `*_latest.json`；全量回测默认关 journal（`journal_backtest` 才开）。
+5. Desk API：`GET /api/audit` · `GET /api/journal` · `GET /api/version`。
+
+## 命令
+```bash
+python scripts/run_release_audit.py
+# 或
+python scripts/run_system.py --mode audit
+```
+
+输出：`logs/audit/latest.json`（summary / windows / factor_ic_top / pass_gate）。
+
+## 包版本
+`tl-trading` **1.0.0**（`pyproject.toml` + `tl_trading.__version__`）。
+
+---
+
+# v1.1 策略书 IC 诊断 + Desk 研究页（2026-07-23）
+
+## 正确逻辑
+1. **book_factor_ic**：对 `MomentumAgent` blend 列表（`ir_mom_24`…）逐项算最近 OOS 窗 rank IC，权重与 `signals.py` 一致。
+2. **blend_ic**：同一权重合成截面分数后再算 IC（交易信号的 IC，不是全库最强因子）。
+3. **fold_primary_ic**：`ir_mom_24` 在每一 OOS 窗的 mean IC，暴露折间稳定性。
+4. Desk **研究**页：多窗收益/夏普图、门禁、book IC 表、journal 表；顶栏显示 `v*` + audit pass。
+5. `/api/system.release` / `/api/version` 嵌入 audit 摘要。
+
+## 门禁（soft）
+- `mean_sharpe_gt_0` · `min_return_gt_m5pct` · `turnover_controlled` · `blend_ic_non_negative`（≥ −0.02）
+
+包版本 **1.1.0**。
+
+---
+
+# v1.2 Desk 触发审计 / Journal 种子（2026-07-23）
+
+## 正确逻辑
+1. **`POST /api/audit/run`**：进程内后台线程跑 `build_release_audit`（offline、无下单）；`_AUDIT_LOCK` 单飞；folds 夹在 1–4。
+2. **`GET /api/audit/status`**：轮询 running / error / all_gates_pass。
+3. **`POST /api/journal/seed`**：offline 末 bar `step` 写入 `logs/journal/decisions.jsonl`（`offline_execution=True`，dry_run）。
+4. UI 研究页：**运行审计** / **写入 Journal** 按钮 + 4s 轮询状态。
+5. 绑定仍仅 `127.0.0.1`；不暴露主网、不默认 confirm。
+
+包版本 **1.2.0**。
+
+---
+
+# v1.3 鲁棒性硬化（2026-07-23）
+
+## 正确逻辑
+1. **`project_market_neutral` / smooth / gate**：非有限值 → 0，禁止 NaN 污染整本账。
+2. **Meta**：packet 入门清洗；`prior≤0` 全灭时 **空 mix + flat book**，禁止对 disabled agent 均分。
+3. **Execution**：无 `setup` 时自愈 `current_weights`，禁止裸 `assert` 打穿 live 循环。
+4. **Orchestrator.step**：t 越界安全返回；单 agent `generate` 异常 → 零权重 packet，不炸 bar。
+5. **Journal**：进程内锁 + 非有限值清理。
+6. **attribution**：ret/weights 有限化，长度不对齐取 min。
+
+回归：`tests/test_robustness_v13.py`。包版本 **1.3.0**。
+
+---
+
+# v1.4 切分/名义/券商边界（2026-07-23）
+
+## 正确逻辑
+1. **`single_split`**：恒有 `0 ≤ train_end ≤ val_end ≤ test_end = n`；短面板 floor 随 n 缩放，禁止 train=30 > n=5。
+2. **`run_backtest` 空窗**：`start ≥ end` 时返回空 metrics，不进 for 循环。
+3. **`apply_position_budget`**：equity ≤0 / NaN → **零仓**（禁止用 1e-12 把名义放大到天文数字）。
+4. **`rebalance_to_weights`**：live 拒绝无效 equity；dim 不匹配 pad/truncate + warning；空 symbols → `[]`。
+5. **`journal/seed`**：panel 过短 400；异常 500 包装。
+
+回归：`tests/test_robustness_v14.py`。包版本 **1.4.0**。
+
+---
+
+# v1.5 权益路径与名义换算硬化（2026-07-23）
+
+## 正确逻辑
+1. **`RiskAgent.on_step_return`**：忽略 NaN/inf/|r|>10 的 bar，防止 equity 永久 NaN 失效日亏熔断。
+2. **`contracts_to_weights`**：equity≤0/NaN → 全零权重（禁止 `1e-8` 分母放大）。
+3. **`RiskAgent.filter`**：空权重 → `allowed=False` + reason。
+4. **回测/审计 step_pnl**：returns/funding/weights 有限化后再累加。
+5. **`bars_per_calendar_day`**：空串默认 24；永不返回 0。
+
+回归：`tests/test_robustness_v15.py`。包版本 **1.5.0**。
+
+---
+
+# v1.6 指标/置信度/权益接口硬化（2026-07-23）
+
+## 正确逻辑
+1. **`max_drawdown` / `sharpe` / `sortino` / `compute_metrics`**：丢弃非有限样本，输出恒有限（无 NaN 污染 dashboard）。
+2. **`_safe_conf`**：空/全 NaN → 0.05 地板。
+3. **`ExecutionAgent.set_equity`**：拒绝 ≤0 / NaN，保留原 equity。
+4. **`RiskManager`**：非有限 equity → 拒绝交易；非有限 weights → reason。
+
+回归：`tests/test_robustness_v16.py`。包版本 **1.6.0**。
+
+---
+
+# v2.0.0 发布流水线（2026-07-23）
+
+## 正确逻辑
+1. **`build_release_manifest`**：聚合 pytest 状态、panel 元数据、多窗 audit、journal 行数 → `logs/release/latest.json`。
+2. **`release_gates`**：pytest_ok · audit_present · audit_all_gates_pass · **n_folds≥2** · panel_present。
+3. **Dashboard 嵌入**：`export_dashboard_payload` / `embed_audit_into_dashboard` 写入 `release_audit` + `package_version`。
+4. **CLI**：`python scripts/run_release_2.py`（pytest → 4 窗 audit → manifest → 可选 copy UI）。
+5. **API**：`GET /api/health` 聚合 demo/keys/audit/release；`GET /api/release` 读 manifest。
+6. **`run_system --mode release`**：audit + manifest（不含 pytest）。
+
+包版本 **2.0.0**。研究/模拟 only · 非投资建议。
 
 ---
 

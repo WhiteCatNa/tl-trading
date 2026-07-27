@@ -12,8 +12,66 @@ from loguru import logger
 
 from tl_trading.backtest.metrics import compute_metrics
 from tl_trading.config import AppConfig
-from tl_trading.data.storage import load_panel
 from tl_trading.utils.math import project_market_neutral
+
+
+def portfolio_transition(
+    previous_weights: np.ndarray,
+    target_weights: np.ndarray,
+    returns: np.ndarray,
+    equity: float,
+    *,
+    funding: np.ndarray | None = None,
+    fee_bps: float = 5.0,
+    slippage_bps: float = 2.0,
+) -> dict[str, Any]:
+    """Apply one approved target book and return its complete accounting row."""
+    previous = np.asarray(previous_weights, dtype=np.float64).reshape(-1)
+    target = np.asarray(target_weights, dtype=np.float64).reshape(-1)
+    ret = np.asarray(returns, dtype=np.float64).reshape(-1)
+    if previous.shape != target.shape or target.shape != ret.shape:
+        raise ValueError(
+            f"transition shape mismatch: previous={previous.shape}, target={target.shape}, returns={ret.shape}"
+        )
+    try:
+        current_equity = float(equity)
+    except (TypeError, ValueError):
+        current_equity = 0.0
+    if not np.isfinite(current_equity) or current_equity <= 0:
+        raise ValueError(f"transition requires finite positive equity, got {equity!r}")
+
+    previous = np.where(np.isfinite(previous), previous, 0.0)
+    actual = np.where(np.isfinite(target), target, 0.0)
+    ret = np.where(np.isfinite(ret), ret, 0.0)
+    fund = np.zeros_like(actual) if funding is None else np.asarray(funding, dtype=np.float64).reshape(-1)
+    if fund.shape != actual.shape:
+        raise ValueError(f"funding shape {fund.shape} != target shape {actual.shape}")
+    fund = np.where(np.isfinite(fund), fund, 0.0)
+
+    turnover = float(np.sum(np.abs(actual - previous)))
+    fee_cost = turnover * float(fee_bps) / 10_000.0
+    slippage_cost = turnover * float(slippage_bps) / 10_000.0
+    funding_cost = float(np.sum(actual * fund))
+    gross_pnl = float(np.sum(actual * ret))
+    step_return = gross_pnl - fee_cost - slippage_cost - funding_cost
+    if not np.isfinite(step_return):
+        step_return = 0.0
+    next_equity = current_equity * (1.0 + step_return)
+    if not np.isfinite(next_equity) or next_equity <= 0:
+        next_equity = max(current_equity, 1e-6)
+
+    return {
+        "weights": actual,
+        "turnover": turnover,
+        "fee_cost": fee_cost,
+        "slippage_cost": slippage_cost,
+        "funding_cost": funding_cost,
+        "gross_pnl": gross_pnl,
+        "step_return": step_return,
+        "equity": next_equity,
+        "net": float(np.sum(actual)),
+        "gross": float(np.sum(np.abs(actual))),
+    }
 
 
 def run_backtest_weights(
@@ -28,8 +86,6 @@ def run_backtest_weights(
 ) -> dict[str, np.ndarray]:
     """weights: (T, N) target scores or already-projected weights."""
     t, n = returns.shape
-    fee = fee_bps / 10_000.0
-    slip = slippage_bps / 10_000.0
     fund = funding if funding is not None else np.zeros_like(returns)
 
     equity = np.zeros(t + 1, dtype=np.float64)
@@ -38,24 +94,34 @@ def run_backtest_weights(
     turnovers = np.zeros(t, dtype=np.float64)
     nets = np.zeros(t, dtype=np.float64)
     grosses = np.zeros(t, dtype=np.float64)
+    fee_costs = np.zeros(t, dtype=np.float64)
+    slippage_costs = np.zeros(t, dtype=np.float64)
+    funding_costs = np.zeros(t, dtype=np.float64)
     w_hist = np.zeros((t, n), dtype=np.float64)
 
     prev = np.zeros(n, dtype=np.float64)
     for i in range(t):
         raw = weights[i]
         w = project_market_neutral(raw, target_gross=target_gross) if project else raw
-        turnover = float(np.sum(np.abs(w - prev)))
-        cost = turnover * (fee + slip)
-        pnl = float(np.sum(w * returns[i]) - cost)
-        if fund is not None and np.any(np.abs(fund[i]) > 0):
-            pnl -= float(np.sum(w * fund[i]))
-        equity[i + 1] = equity[i] * (1.0 + pnl)
-        step_rets[i] = pnl
-        turnovers[i] = turnover
-        nets[i] = float(np.sum(w))
-        grosses[i] = float(np.sum(np.abs(w)))
-        w_hist[i] = w
-        prev = w
+        row = portfolio_transition(
+            prev,
+            w,
+            returns[i],
+            equity[i],
+            funding=fund[i] if funding is not None else None,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+        )
+        equity[i + 1] = row["equity"]
+        step_rets[i] = row["step_return"]
+        turnovers[i] = row["turnover"]
+        nets[i] = row["net"]
+        grosses[i] = row["gross"]
+        fee_costs[i] = row["fee_cost"]
+        slippage_costs[i] = row["slippage_cost"]
+        funding_costs[i] = row["funding_cost"]
+        w_hist[i] = row["weights"]
+        prev = row["weights"]
 
     return {
         "equity": equity,
@@ -63,6 +129,9 @@ def run_backtest_weights(
         "turnovers": turnovers,
         "nets": nets,
         "grosses": grosses,
+        "fee_costs": fee_costs,
+        "slippage_costs": slippage_costs,
+        "funding_costs": funding_costs,
         "weights": w_hist,
     }
 

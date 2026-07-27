@@ -74,6 +74,8 @@ def export_dashboard_payload(
     end: int,
     out_dir: str | Path,
     initial_equity: float = 10_000.0,
+    per_symbol: list[dict] | None = None,
+    trade_history: list[dict] | None = None,
 ) -> Path:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -172,8 +174,8 @@ def export_dashboard_payload(
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "locale": "zh-CN",
-        "title": "多 Agent 市场中性交易台",
-        "subtitle": "OKX USDT 永续 · 横截面多空 · Meta 混合 · 状态机 · LSTM-PPO",
+        "title": "TL Desk · ir_mom_24 截面中性",
+        "subtitle": "纯动量 · fee5/slip2 · α0.18 × gate0.20 · Live 24h · OKX Demo",
         "palette": {
             "agents": AGENT_COLORS,
             "series": ["#2a78d6", "#eb6834", "#1baf7a", "#4a3aa7"],
@@ -225,21 +227,90 @@ def export_dashboard_payload(
         "action_log": action_log,
         "algorithm": {
             "neutralization": "美元中性：权重去均值后 L1 归一到目标总敞口",
-            "meta": "先验 × 置信度 × EWMA 表现 × 相关性多样性惩罚",
+            "meta": "先验 × 置信度 ×（可选）收益动态配权 × 多样性 × EMA平滑/门槛调仓",
             "regime": "趋势 / 震荡 / 压力 三态调节 Agent 先验",
-            "rl": "RecurrentPPO + 共享截面注意力编码器",
+            "rl": "默认关闭；RecurrentPPO 需在当前 F 面板重训后再开",
+            "cost_control": "fee 5 + slip 2 bps · rebalance_alpha=0.18 · min_rebalance_l1=0.20",
+            "live_safety": "OKX_DEMO only · 真实权益 sizing · 交易所持仓 hold-gate · 下单后 reconcile",
+            "best_book": "ir_mom_24 单因子（goal scan OOS 最优）",
             "agents": list(agent_keys),
             "pipeline": [
-                "1. 特征截面标准化",
-                "2. 币间联系（PCA / 共跳 / 相关图 / 量能同步）",
-                "3. 多路信号并行（动量/回归/质量/RL）",
-                "4. 状态机调节先验",
-                "5. Meta 多样性混合",
-                "6. 相关簇压缩 + 风控闸门",
-                "7. 生成调仓指令",
+                "1. 特征截面标准化 + 多周期动量/IR 动量",
+                "2. 币间联系（PCA / 共跳 / 相关图）— 风控簇压缩",
+                "3. 信号（默认动量 ir_mom_24）",
+                "4. Regime 状态机调节先验",
+                "5. Meta EMA 平滑 + L1 门槛",
+                "6. 名义预算 + 日亏熔断 + 簇压缩",
+                "7. 交易所持仓对齐 → 下单 → 再查仓 reconcile",
+            ],
+        },
+        "institutional": {
+            "profile": "research_demo",
+            "disclaimer": "研究/模拟用途。仅 Demo。不保证盈利。非投资建议。",
+            "cost_model": {"fee_bps": 5.0, "slippage_bps": 2.0},
+            "rebalance": {"alpha": 0.18, "gate_l1": 0.20, "default_cadence_sec": 86400},
+            "data_layers": [
+                "OHLCV panel",
+                "cross-sectional factors",
+                "agent weights / attribution",
+                "per-symbol PnL",
+                "trade history",
+                "live exchange positions",
+                "fill diagnostics + reconcile",
             ],
         },
     }
+
+    # Profitability verdict for UI banner
+    tr = float(metrics.get("total_return", 0.0) or 0.0)
+    sh = float(metrics.get("sharpe", 0.0) or 0.0)
+    to = float(metrics.get("avg_turnover", 0.0) or 0.0)
+    if tr > 0 and sh > 0:
+        verdict = "盈利（研究 OOS）"
+        verdict_detail = (
+            f"样本外约 {metrics.get('n_steps', len(step_logs))} 根 1H："
+            f"收益 {tr * 100:.2f}% · 夏普 {sh:.2f} · 换手 {to:.3f}。"
+            "含 5+2bps 成本模型；非实盘保证。"
+        )
+        verdict_level = "good"
+    elif tr > -0.02:
+        verdict = "接近打平"
+        verdict_detail = f"收益 {tr * 100:.2f}% · 夏普 {sh:.2f}。边缘/噪声区间。"
+        verdict_level = "warn"
+    else:
+        verdict = "亏损（研究 OOS）"
+        verdict_detail = (
+            f"收益 {tr * 100:.2f}% · 夏普 {sh:.2f}。"
+            "常见原因：换手过高或因子失效；优先查成本控制参数。"
+        )
+        verdict_level = "bad"
+    payload["profitability"] = {
+        "verdict": verdict,
+        "level": verdict_level,
+        "detail": verdict_detail,
+        "total_return": tr,
+        "sharpe": sh,
+        "max_drawdown": float(metrics.get("max_drawdown", 0.0) or 0.0),
+        "avg_turnover": to,
+        "n_steps": int(metrics.get("n_steps", len(step_logs)) or 0),
+        "diagnosis": "零成本截面动量/残差动量常有 alpha；每小时全调仓会被 5+2bps 吃光。"
+        "EMA 平滑 + L1 门槛调仓后，研究 OOS 可由负转正。",
+    }
+
+    # Research artifacts if present
+    for key, fname in (("baselines", "baselines.json"), ("cost_grid", "cost_grid.json")):
+        for cand in [Path("logs") / fname, Path(out_dir).resolve().parents[1] / "logs" / fname]:
+            if cand.exists():
+                try:
+                    research = json.loads(cand.read_text(encoding="utf-8"))
+                    if key == "baselines":
+                        ranked = research.get("ranked") or []
+                        payload["research_baselines"] = ranked[:8]
+                    else:
+                        payload["research_cost_grid_best"] = research.get("best_fee5_slip2")
+                except Exception:
+                    pass
+                break
 
     # attach correlation heatmap if factors meta is present
     payload["corr_matrix"] = {}
@@ -251,16 +322,74 @@ def export_dashboard_payload(
             try:
                 meta = json.loads(cand.read_text(encoding="utf-8"))
                 payload["corr_matrix"] = meta.get("corr_snapshot", {}) or {}
+                payload["feature_names"] = meta.get("feature_names") or []
+                payload["panel_meta"] = {
+                    "T": meta.get("T"),
+                    "F": meta.get("F"),
+                    "N": len(meta.get("symbols") or symbols),
+                }
             except Exception:
                 payload["corr_matrix"] = {}
             break
 
+    # Per-symbol contribution / win-rate / payoff + trade history
+    payload["per_symbol"] = list(per_symbol or [])
+    payload["trade_history"] = list(trade_history or [])
+    payload["pages"] = ["overview", "performance", "positions", "symbols", "research", "live"]
+
+    # Lightweight equity "kline" proxy for UI (full OHLCV via desk API)
+    try:
+        rets = np.asarray(step_returns, dtype=float)
+        eq_arr = np.asarray(equity, dtype=float)
+        closes = eq_arr[1:] if len(eq_arr) > 1 else eq_arr
+        if len(closes) == 0:
+            closes = np.array([initial_equity], dtype=float)
+        # synthetic OHLC around equity path for charting
+        kline = []
+        for i, c in enumerate(closes):
+            prev = float(closes[i - 1]) if i > 0 else float(c)
+            o, cl = prev, float(c)
+            hi = max(o, cl) * (1.0 + abs(float(rets[i])) * 0.5 if i < len(rets) else 1.0)
+            lo = min(o, cl) * (1.0 - abs(float(rets[i])) * 0.5 if i < len(rets) else 1.0)
+            kline.append(
+                {
+                    "t": times[i] if i < len(times) else str(i),
+                    "o": o,
+                    "h": hi,
+                    "l": lo,
+                    "c": cl,
+                }
+            )
+        payload["equity_kline"] = kline[-240:]  # last 240 bars for chart
+    except Exception:
+        payload["equity_kline"] = []
+
+    # v2.0: embed multi-window OOS audit if present (Desk research + overview)
+    try:
+        from tl_trading import __version__ as _pkg_ver
+        from tl_trading.research.release import load_audit_snapshot
+
+        payload["package_version"] = _pkg_ver
+        log_root = Path(out_dir).resolve().parent  # .../logs
+        audit_snap = load_audit_snapshot(log_root)
+        if audit_snap is None:
+            audit_snap = load_audit_snapshot(Path("logs"))
+        if audit_snap is not None:
+            payload["release_audit"] = audit_snap
+            payload["release"] = {
+                "package_version": _pkg_ver,
+                "major": 2,
+                "audit_gates_pass": audit_snap.get("all_gates_pass"),
+                "audit_mean_sharpe": (audit_snap.get("summary") or {}).get("mean_sharpe"),
+            }
+    except Exception:
+        pass
+
+    from tl_trading.utils.robust import atomic_write_json
 
     path = out_dir / "latest.json"
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
+    atomic_write_json(path, payload)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     path2 = out_dir / f"dashboard_{stamp}.json"
-    with path2.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
+    atomic_write_json(path2, payload)
     return path

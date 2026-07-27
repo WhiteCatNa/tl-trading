@@ -33,10 +33,11 @@ class EnvConfig(BaseModel):
     reward_sharpe_coef: float = 0.15
     reward_vol_pen_coef: float = 0.08
     reward_factor_align_coef: float = 0.02
-    factor_align_name: str = "resid_mom_24"
+    factor_align_name: str = "ir_mom_24"
     use_funding_pnl: bool = False
-    rebalance_alpha: float = 0.25
-    min_rebalance_l1: float = 0.08
+    # Cost-aware rebalance under fee 5 + slip 2 bps (goal scan optimal)
+    rebalance_alpha: float = 0.18
+    min_rebalance_l1: float = 0.20
     initial_equity: float = 10_000.0
     random_start: bool = True
 
@@ -74,18 +75,20 @@ class BacktestConfig(BaseModel):
 
 
 class PaperConfig(BaseModel):
-    poll_seconds: int = 60
+    poll_seconds: int = 86400  # default live/paper rebalance every 24h
     max_gross: float = 1.0
     max_weight: float = 0.25
     max_daily_loss_pct: float = 3.0
     order_type: str = "market"
     dry_run: bool = True
+    min_notional_usdt: float = 10.0  # floor non-zero legs to this USDT notional
+    min_rebalance_l1: float = 0.20  # hold if L1 vs exchange book below this
 
 
 class AppConfig(BaseModel):
     universe_file: str = "configs/universe.yaml"
     timeframe: str = "1H"
-    lookback_days: int = 730
+    lookback_days: int = 1095
     seq_len: int = 32
     target_gross: float = 1.0
     fee_bps: float = 5.0

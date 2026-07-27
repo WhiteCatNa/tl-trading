@@ -33,9 +33,18 @@ class RiskManager:
 
     def check_weights(self, weights: np.ndarray) -> list[str]:
         reasons: list[str] = []
-        w = np.asarray(weights, dtype=np.float64)
+        w = np.asarray(weights, dtype=np.float64).reshape(-1)
+        if w.size == 0:
+            reasons.append("empty weights")
+            return reasons
+        if not np.all(np.isfinite(w)):
+            reasons.append("non-finite weights")
+            w = np.where(np.isfinite(w), w, 0.0)
         gross = float(np.sum(np.abs(w)))
         net = float(np.sum(w))
+        if not np.isfinite(gross) or not np.isfinite(net):
+            reasons.append("non-finite gross/net")
+            return reasons
         if gross > self.max_gross + 1e-6:
             reasons.append(f"gross {gross:.3f} > max_gross {self.max_gross}")
         if abs(net) > self.max_net + 1e-6:
@@ -45,9 +54,15 @@ class RiskManager:
         return reasons
 
     def check_daily_loss(self, state: RiskState) -> list[str]:
-        if state.day_start_equity <= 0:
+        day0 = float(state.day_start_equity)
+        eq = float(state.equity)
+        if not np.isfinite(day0) or day0 <= 0:
             return []
-        loss_pct = (state.day_start_equity - state.equity) / state.day_start_equity * 100.0
+        if not np.isfinite(eq):
+            return ["equity non-finite — refusing trade"]
+        loss_pct = (day0 - eq) / day0 * 100.0
+        if not np.isfinite(loss_pct):
+            return ["daily loss undefined (non-finite equity path)"]
         if loss_pct >= self.max_daily_loss_pct:
             return [f"daily loss {loss_pct:.2f}% >= {self.max_daily_loss_pct}%"]
         return []

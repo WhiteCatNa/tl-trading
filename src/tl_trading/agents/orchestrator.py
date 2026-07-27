@@ -19,19 +19,26 @@ from tl_trading.agents.quality_agent import QualityFactorAgent
 from tl_trading.agents.regime_agent import RegimeAgent
 from tl_trading.agents.risk_agent import RiskAgent
 from tl_trading.agents.signals import FundingAgent, MeanReversionAgent, MomentumAgent, RLAgent
-from tl_trading.backtest.engine import run_backtest_weights
+from tl_trading.backtest.engine import portfolio_transition, run_backtest_weights
 from tl_trading.backtest.metrics import compute_metrics
 from tl_trading.config import AppConfig
 from tl_trading.train.walk_forward import single_split
+from tl_trading.utils.math import project_market_neutral
+from tl_trading.research.journal import DecisionJournal
 
 
 @dataclass
 class SystemConfig:
+    """Defaults match configs/agents.yaml best OOS book (fee5/slip2).
+
+    ir_mom_24 pure momentum · α=0.18 · gate=0.20 · RL/MR/quality off.
+    """
+
     enable_momentum: bool = True
-    enable_mean_reversion: bool = True
+    enable_mean_reversion: bool = False
     enable_funding: bool = False
-    enable_quality: bool = True
-    enable_rl: bool = True
+    enable_quality: bool = False
+    enable_rl: bool = False
     enable_regime: bool = True
     adaptive_meta: bool = True
     agent_prior: dict[str, float] | None = None
@@ -39,11 +46,14 @@ class SystemConfig:
     model_path: str | None = None
     rebuild_features: bool = False
     refresh_data: bool = False
-    corr_penalty: float = 0.65
-    meta_shrink: float = 0.05
-    # Cost control — hourly full rebalance destroys CS edge after fees
-    rebalance_alpha: float = 0.20
-    min_rebalance_l1: float = 0.10
+    corr_penalty: float = 0.0
+    meta_shrink: float = 0.0
+    # Cost control under fee 5 + slip 2 (goal scan optimal)
+    rebalance_alpha: float = 0.18
+    min_rebalance_l1: float = 0.20
+    dynamic_mix: bool = False
+    dyn_window: int = 72
+    dyn_temperature: float = 4.0
 
 
 class MultiAgentSystem:
@@ -78,7 +88,7 @@ class MultiAgentSystem:
             self.signal_agents["mean_reversion"] = MeanReversionAgent(cfg, bus=self.bus)
         if self.system.enable_funding:
             self.signal_agents["funding"] = FundingAgent(cfg, bus=self.bus)
-        if getattr(self.system, "enable_quality", True):
+        if getattr(self.system, "enable_quality", False):
             self.signal_agents["quality"] = QualityFactorAgent(cfg, bus=self.bus)
         if self.system.enable_rl:
             self.signal_agents["rl"] = RLAgent(cfg, bus=self.bus, model_path=self.system.model_path)
@@ -90,8 +100,11 @@ class MultiAgentSystem:
             adaptive=self.system.adaptive_meta,
             corr_penalty=self.system.corr_penalty,
             shrink=self.system.meta_shrink,
-            rebalance_alpha=getattr(self.system, "rebalance_alpha", 0.20),
-            min_rebalance_l1=getattr(self.system, "min_rebalance_l1", 0.10),
+            rebalance_alpha=getattr(self.system, "rebalance_alpha", 0.18),
+            min_rebalance_l1=getattr(self.system, "min_rebalance_l1", 0.20),
+            dynamic_mix=getattr(self.system, "dynamic_mix", False),
+            dyn_window=int(getattr(self.system, "dyn_window", 72)),
+            dyn_temperature=float(getattr(self.system, "dyn_temperature", 4.0)),
         )
         self.regime = RegimeAgent(bus=self.bus) if self.system.enable_regime else None
         self.risk = RiskAgent(cfg, bus=self.bus)
@@ -100,25 +113,39 @@ class MultiAgentSystem:
         self._context: dict[str, Any] = {}
         self._ready = False
         self._trace: list[dict[str, Any]] = []
+        self.journal = DecisionJournal(Path(cfg.log_dir) / "journal" / "decisions.jsonl")
+        self.journal_enabled: bool = True
 
-    def setup(self) -> dict[str, Any]:
+    def setup(self, *, offline_execution: bool = False) -> dict[str, Any]:
+        """Wire agents. offline_execution=True: no broker/network (research backtest)."""
         ctx: dict[str, Any] = {
-            "rebuild_features": self.system.rebuild_features,
-            "refresh_data": self.system.refresh_data,
+            "rebuild_features": False if offline_execution else self.system.rebuild_features,
+            "refresh_data": False if offline_execution else self.system.refresh_data,
             "initial_equity": self.cfg.backtest.initial_equity,
             "agent_prior": self.system.agent_prior or {},
             "vol_target": self.system.vol_target,
             "n_assets": self.cfg.n_assets,
             "corr_penalty": self.system.corr_penalty,
             "meta_shrink": self.system.meta_shrink,
-            "rebalance_alpha": getattr(self.system, "rebalance_alpha", 0.20),
-            "min_rebalance_l1": getattr(self.system, "min_rebalance_l1", 0.10),
+            "rebalance_alpha": getattr(self.system, "rebalance_alpha", 0.18),
+            "min_rebalance_l1": getattr(self.system, "min_rebalance_l1", 0.20),
+            "dynamic_mix": getattr(self.system, "dynamic_mix", False),
+            "dyn_window": getattr(self.system, "dyn_window", 72),
+            "dyn_temperature": getattr(self.system, "dyn_temperature", 4.0),
             "risk_cfg": self.risk_cfg,
+            # Research path must never open OKX sockets during setup
+            "offline_execution": bool(offline_execution),
         }
         self.monitor.setup(ctx)
 
+        if offline_execution and (self.system.refresh_data or self.system.rebuild_features):
+            logger.warning(
+                "[Orchestrator] offline setup suppressed refresh_data/rebuild_features; "
+                "using only the prebuilt panel"
+            )
+
         # Data + features
-        if self.system.refresh_data:
+        if ctx["refresh_data"]:
             self.data_agent.setup(ctx)
         self.feature_agent.setup(ctx)
         if ctx.get("panel") is None:
@@ -152,9 +179,10 @@ class MultiAgentSystem:
         self._ready = True
         self._trace = []
         logger.info(
-            "[Orchestrator] ready | agents={} | regime={} | panel T={}",
+            "[Orchestrator] ready | agents={} | regime={} | offline={} | panel T={}",
             list(self.signal_agents.keys()),
             self.regime is not None,
+            offline_execution,
             panel["features"].shape[0],
         )
         return ctx
@@ -164,6 +192,24 @@ class MultiAgentSystem:
         if not self._ready:
             self.setup()
         panel = self._context["panel"]
+        T = int(panel["features"].shape[0])
+        if t < 0 or t >= T:
+            z = np.zeros(int(panel["features"].shape[1]), dtype=np.float64)
+            return {
+                "t": t,
+                "regime": "n/a",
+                "decision": {
+                    "weights": z.tolist(),
+                    "gross": 0.0,
+                    "net": 0.0,
+                    "allowed": False,
+                    "reasons": [f"t={t} out of range [0,{T})"],
+                    "agent_weights": {},
+                },
+                "fill": {"executed": False, "ok": False, "status": "bad_t", "message": "bar index OOB"},
+                "attribution": {},
+                "agent_weights": {},
+            }
         regime_state = "n/a"
         if self.regime is not None:
             regime_state, scales = self.regime.detect(t)
@@ -173,8 +219,18 @@ class MultiAgentSystem:
         for name, agent in self.signal_agents.items():
             if not getattr(agent, "enabled", True):
                 continue
-            pkt = agent.generate(t)
-            signals[name] = pkt
+            try:
+                pkt = agent.generate(t)
+                signals[name] = pkt
+            except Exception as e:  # noqa: BLE001 — one bad agent must not kill bar
+                logger.exception("[Orchestrator] signal {} failed at t={}: {}", name, t, e)
+                n = int(panel["features"].shape[1])
+                z = np.zeros(n, dtype=np.float64)
+                from tl_trading.agents.base import SignalPacket
+
+                signals[name] = SignalPacket(
+                    agent=name, scores=z, weights=z, confidence=0.0, meta={"error": str(e)}
+                )
 
         decision = self.meta.combine(signals, target_gross=self.cfg.target_gross)
         self.risk.set_time(t)
@@ -207,21 +263,88 @@ class MultiAgentSystem:
                 "risk_scale": decision.risk_scale,
             }
         )
+        if self.journal_enabled:
+            try:
+                self.journal.from_step(
+                    t=t,
+                    regime=regime_state,
+                    decision=decision.to_dict(),
+                    fill=fill if isinstance(fill, dict) else None,
+                    attribution=attr,
+                    symbols=list(self._context.get("symbols") or panel.get("symbols") or []),
+                    mode="step",
+                )
+            except Exception as e:  # noqa: BLE001 — journal must never break trading path
+                logger.debug("[Orchestrator] journal append skipped: {}", e)
         return row
 
+    def _meta_prev_from_book(self, book: np.ndarray) -> np.ndarray:
+        """Map exchange (risk-scaled) weights → meta continuity state at strategy gross."""
+        b = np.asarray(book, dtype=np.float64).reshape(-1)
+        if float(np.sum(np.abs(b))) < 1e-12:
+            return b.copy()
+        return project_market_neutral(b, target_gross=float(self.cfg.target_gross))
+
     def run_live_once(self) -> dict[str, Any]:
-        """Use last bar of panel as 'now' (paper/dry-run)."""
+        """Use last bar of panel as 'now' (paper/dry-run/demo)."""
         if not self._ready:
             self.setup()
+        # Sync equity + actual holdings so alpha-gate and delta rebalance see real book.
+        try:
+            broker = self.execution.broker
+            if broker is not None:
+                eq = float(broker.fetch_equity())
+                if eq > 0 and np.isfinite(eq):
+                    self.execution.set_equity(eq)
+                    self.risk.sync_equity(eq)
+                book = self.execution.sync_book_from_exchange()
+                if book is not None:
+                    # Seed meta composition from live book, but re-project to strategy
+                    # target_gross. Seeding raw risk-scaled book (e.g. gross 0.4) made
+                    # smooth+project always re-inflate to 1.0 → L1 thrash vs Risk caps.
+                    self.meta._prev_weights = self._meta_prev_from_book(book)
+        except Exception as e:
+            logger.debug("[Orchestrator] equity/book sync skipped: {}", e)
         t = self._context["panel"]["features"].shape[0] - 1
         result = self.step(t)
+        # attach notionals if risk computed them
+        try:
+            result["notionals"] = dict(getattr(self.risk, "_last_notionals", {}) or {})
+        except Exception:
+            result["notionals"] = {}
+        try:
+            result["exchange_positions"] = (
+                self.execution.broker.fetch_positions_contracts()
+                if self.execution.broker is not None
+                else {}
+            )
+        except Exception:
+            result["exchange_positions"] = {}
+        # surface reconcile / aligned from fill
+        fill = result.get("fill") or {}
+        result["aligned"] = bool(fill.get("aligned"))
+        result["reconcile"] = fill.get("reconcile") or {}
+        open_pos = {
+            k: v
+            for k, v in (result.get("exchange_positions") or {}).items()
+            if abs(float(v)) > 1e-8
+        }
         self.monitor.write_summary(
             {
                 "mode": "live_once",
                 "t": t,
                 "decision": result["decision"],
-                "fill": {k: v for k, v in result["fill"].items() if k != "orders"},
+                "fill": {k: v for k, v in fill.items() if k != "orders"},
                 "agent_weights": result["agent_weights"],
+                "notionals": result.get("notionals"),
+                "exchange_positions": open_pos,
+                "aligned": result.get("aligned"),
+                "reconcile": {
+                    "aligned": (result.get("reconcile") or {}).get("aligned"),
+                    "rounds": (result.get("reconcile") or {}).get("rounds"),
+                    "misaligned": (result.get("reconcile") or {}).get("misaligned"),
+                    "errors": (result.get("reconcile") or {}).get("errors"),
+                },
             }
         )
         return result
@@ -232,9 +355,23 @@ class MultiAgentSystem:
         end: int | None = None,
         split: str = "test",
     ) -> dict[str, Any]:
-        """Roll multi-agent policy over a historical window."""
+        """Roll multi-agent policy over a historical window.
+
+        Correct offline semantics:
+          - setup with offline_execution so ExecutionAgent never opens OKX
+          - re-assert offline before the bar loop
+        """
         if not self._ready:
-            self.setup()
+            self.setup(offline_execution=True)
+        else:
+            # Already set up for live: force offline for research path
+            self.execution.offline = True
+            self.execution.broker = None
+            if self._context is not None:
+                self._context["offline_execution"] = True
+        # Backtest must never hit network (ticker spam)
+        self.execution.offline = True
+        self.execution.broker = None
         panel = self._context["panel"]
         t_all = panel["features"].shape[0]
         sp = single_split(t_all, train_ratio=self.cfg.train.train_ratio, val_ratio=0.1)
@@ -247,6 +384,34 @@ class MultiAgentSystem:
                 start, end = max(self.cfg.seq_len, 1), t_all - 1
         start = max(int(start), 1)
         end = min(int(end), t_all - 1)
+        if start >= end:
+            logger.warning(
+                "[Orchestrator] empty backtest window start={} end={} T={} split={}",
+                start,
+                end,
+                t_all,
+                split,
+            )
+            empty_metrics = {
+                "n_steps": 0,
+                "total_return": 0.0,
+                "sharpe": 0.0,
+                "max_drawdown": 0.0,
+                "start": start,
+                "end": end,
+                "split": split,
+                "agents": list(self.signal_agents.keys()),
+                "mode": "multi_agent",
+                "empty_window": True,
+            }
+            return {
+                "metrics": empty_metrics,
+                "equity": np.array([self.cfg.backtest.initial_equity], dtype=np.float64),
+                "weights": np.zeros((0, panel["features"].shape[1])),
+                "step_logs": [],
+                "report": "",
+                "dashboard": "",
+            }
 
         # reset stateful agents
         if "rl" in self.signal_agents:
@@ -254,29 +419,42 @@ class MultiAgentSystem:
         self.risk.setup(self._context)
         self.meta.reset_state()
         self._trace = []
+        # Backtest writes many bars; keep journal off for speed unless explicitly enabled
+        prev_journal = self.journal_enabled
+        self.journal_enabled = bool(self._context.get("journal_backtest", False))
         n = panel["features"].shape[1]
         self.execution.current_weights = np.zeros(n, dtype=np.float64)
+        self.execution.equity = self.cfg.backtest.initial_equity
+        self.execution.offline = True
+        self.execution.broker = None
         self.execution.equity = self.cfg.backtest.initial_equity
 
         weight_rows = []
         step_logs = []
+        previous = np.zeros(n, dtype=np.float64)
+        ledger_equity = float(self.cfg.backtest.initial_equity)
         for t in range(start, end):
             out = self.step(t)
             w = np.asarray(out["decision"]["weights"], dtype=np.float64)
+            w = np.where(np.isfinite(w), w, 0.0)
             weight_rows.append(w)
-            step_pnl = float(np.sum(w * panel["returns"][t]))
-            # funding only if enabled in model config
+            funding = None
             if getattr(self.cfg.features, "use_funding", False) and getattr(
                 self.cfg.env, "use_funding_pnl", False
             ):
-                step_pnl -= float(np.sum(w * panel["funding"][t]))
-            if weight_rows:
-                prev = weight_rows[-2] if len(weight_rows) > 1 else np.zeros_like(w)
-                turnover = float(np.sum(np.abs(w - prev)))
-                step_pnl -= turnover * (
-                    (self.cfg.backtest.fee_bps + self.cfg.backtest.slippage_bps) / 10_000.0
-                )
-            self.risk.on_step_return(step_pnl)
+                funding = panel["funding"][t]
+            row = portfolio_transition(
+                previous,
+                w,
+                panel["returns"][t],
+                ledger_equity,
+                funding=funding,
+                fee_bps=self.cfg.backtest.fee_bps,
+                slippage_bps=self.cfg.backtest.slippage_bps,
+            )
+            ledger_equity = float(row["equity"])
+            previous = row["weights"]
+            self.risk.on_step_return(float(row["step_return"]))
             self.execution.set_equity(self.risk.state.equity)
             step_logs.append(
                 {
@@ -289,6 +467,7 @@ class MultiAgentSystem:
                     "attribution": out["attribution"],
                 }
             )
+        self.journal_enabled = prev_journal
 
         weights = np.vstack(weight_rows) if weight_rows else np.zeros((0, n))
         sim = run_backtest_weights(
@@ -328,7 +507,29 @@ class MultiAgentSystem:
             }
             metrics["avg_agent_weights"] = avg_aw
 
+        from tl_trading.backtest.attribution import per_symbol_stats, trade_history_from_weights
         from tl_trading.dashboard.export import export_dashboard_payload
+
+        try:
+            per_sym = per_symbol_stats(
+                sim["weights"],
+                panel["returns"][start:end],
+                list(panel["symbols"]),
+                fee_bps=self.cfg.backtest.fee_bps,
+                slippage_bps=self.cfg.backtest.slippage_bps,
+            )
+        except Exception as e:
+            logger.exception("per_symbol_stats failed: {}", e)
+            per_sym = []
+        try:
+            ts = panel.get("timestamps")
+            ts_list = [str(ts[i]) for i in range(start, end)] if ts is not None else None
+            trades = trade_history_from_weights(
+                sim["weights"], panel["returns"][start:end], list(panel["symbols"]), timestamps=ts_list
+            )
+        except Exception as e:
+            logger.exception("trade_history_from_weights failed: {}", e)
+            trades = []
 
         dash_path = export_dashboard_payload(
             panel=panel,
@@ -344,6 +545,8 @@ class MultiAgentSystem:
             start=start,
             end=end,
             out_dir=Path(self.cfg.log_dir) / "dashboard",
+            per_symbol=per_sym,
+            trade_history=trades,
         )
 
         summary = {"metrics": metrics, "n_steps": len(step_logs), "dashboard": str(dash_path)}

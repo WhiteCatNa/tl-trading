@@ -57,8 +57,8 @@ def _make_env_fn(
             factor_idx=factor_idx,
             use_funding_pnl=getattr(cfg.env, "use_funding_pnl", False)
             and getattr(cfg.features, "use_funding", False),
-            rebalance_alpha=float(getattr(cfg.env, "rebalance_alpha", 0.25)),
-            min_rebalance_l1=float(getattr(cfg.env, "min_rebalance_l1", 0.08)),
+            rebalance_alpha=float(getattr(cfg.env, "rebalance_alpha", 0.18)),
+            min_rebalance_l1=float(getattr(cfg.env, "min_rebalance_l1", 0.20)),
             random_start=cfg.env.random_start,
             start_idx=start_idx,
             end_idx=end_idx,

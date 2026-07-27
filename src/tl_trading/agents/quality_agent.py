@@ -13,7 +13,13 @@ from tl_trading.utils.math import project_market_neutral
 
 
 def _safe_conf(x: np.ndarray) -> float:
-    s = float(np.std(x))
+    a = np.asarray(x, dtype=np.float64).reshape(-1)
+    a = a[np.isfinite(a)]
+    if a.size < 2:
+        return 0.05
+    s = float(np.std(a))
+    if not np.isfinite(s) or s < 0:
+        return 0.05
     return float(np.clip(s / (s + 0.5), 0.05, 1.0))
 
 
@@ -36,18 +42,28 @@ class QualityFactorAgent(BaseAgent):
         self.panel = context["panel"]
         names = context.get("feature_names") or self.panel["feature_names"]
         # (name, sign) — + means higher is better to long
+        # (name, signed_weight): magnitude = blend weight; sign = long(+) / short(−) factor
+        # dd_48 is drawdown depth → higher is worse → negative sign.
         wanted = [
-            ("resid_mom_24", 1.0),
-            ("resid_mom_72", 1.0),
-            ("trend_consistency", 1.0),
+            ("ir_mom_24", 1.0),
+            ("resid_mom_24", 0.9),
             ("neg_vol", 1.0),
-            ("neg_amihud", 1.0),
-            ("rel_str_24", 1.0),
-            ("mom_24_ex1", 1.0),
-            ("dd_48", 1.0),
-            ("graph_resid", 1.0),
-            ("pca_idio", 1.0),
-            ("cojump_agree", 1.0),
+            ("neg_gk_vol", 0.9),
+            ("efficiency_24", 0.9),
+            ("trend_consistency", 0.8),
+            ("neg_amihud", 0.8),
+            ("rel_str_24", 0.6),
+            ("mom_24_ex1", 0.5),
+            ("dd_48", -0.6),
+            ("graph_resid", 0.5),
+            ("pca_idio", 0.4),
+            ("cojump_agree", 0.3),
+            ("up_vol_share", 0.4),
+            ("neg_vol_ratio", 0.5),
+            ("trend_intensity", 0.4),
+            ("breakout_48", 0.25),
+            ("lower_wick", 0.3),
+            ("vpt_mom_24", 0.35),
         ]
         self.idxs, self.signs = [], []
         for n, s in wanted:
@@ -62,9 +78,14 @@ class QualityFactorAgent(BaseAgent):
     def generate(self, t: int) -> SignalPacket:
         assert self.panel is not None
         parts = []
+        wts = []
         for i, s in zip(self.idxs, self.signs):
-            parts.append(s * self.panel["features"][t, :, i].astype(np.float64))
-        scores = np.mean(np.vstack(parts), axis=0)
+            # Preserve signed weight magnitude (was wrongly reduced to ±1).
+            parts.append(self.panel["features"][t, :, i].astype(np.float64) * float(s))
+            wts.append(abs(float(s)))
+        wts_a = np.asarray(wts, dtype=np.float64)
+        wts_a = wts_a / (wts_a.sum() + 1e-12)
+        scores = np.average(np.vstack(parts), axis=0, weights=wts_a)
         w = project_market_neutral(scores, target_gross=self.cfg.target_gross)
         conf = _safe_conf(scores)
         pkt = SignalPacket(

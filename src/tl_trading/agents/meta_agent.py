@@ -1,7 +1,8 @@
-"""MetaAgent — blends multi-strategy signals with diversity + adaptive performance."""
+"""MetaAgent — blends multi-strategy signals with diversity + return-driven dynamics."""
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 import numpy as np
@@ -17,15 +18,18 @@ from tl_trading.utils.math import (
     smooth_weights,
 )
 
+# Agents whose mix is driven hard by recent PnL (user request)
+_DYNAMIC_AGENTS = ("momentum", "quality", "mean_reversion")
+
 
 class MetaAgent(BaseAgent):
     """
     Combines SignalPackets with:
       1) static prior weights
       2) signal confidence
-      3) optional adaptive EWMA performance
+      3) adaptive EWMA + rolling-window return scores (dynamic mix)
       4) correlation / diversity penalty across agent portfolios
-      5) optional shrink-to-equal for stability
+      5) cost-aware smooth + gated rebalance
     """
 
     role = AgentRole.META
@@ -36,36 +40,51 @@ class MetaAgent(BaseAgent):
         bus: MessageBus | None = None,
         prior: dict[str, float] | None = None,
         adaptive: bool = True,
-        ewma_halflife: float = 50.0,
-        min_agent_weight: float = 0.05,
-        corr_penalty: float = 0.65,
+        ewma_halflife: float = 36.0,
+        min_agent_weight: float = 0.03,
+        corr_penalty: float = 0.0,
         shrink: float = 0.0,
-        rebalance_alpha: float = 0.20,
-        min_rebalance_l1: float = 0.10,
+        rebalance_alpha: float = 0.18,
+        min_rebalance_l1: float = 0.20,
+        dynamic_mix: bool = False,
+        dyn_window: int = 72,
+        dyn_temperature: float = 4.0,
+        dyn_floor: float = 0.04,
+        dyn_ceil: float = 0.50,
     ) -> None:
         super().__init__(bus=bus)
         self.cfg = cfg
+        # Default prior = pure momentum book (agents.yaml / goal scan)
         self.prior = prior or {
-            "momentum": 0.40,
-            "mean_reversion": 0.05,  # high-turnover short-rev is cost toxic at 1H
-            "quality": 0.25,
-            "rl": 0.30,
+            "momentum": 1.0,
+            "quality": 0.0,
+            "mean_reversion": 0.0,
+            "rl": 0.0,
             "funding": 0.0,
         }
         self.adaptive = adaptive
+        self.dynamic_mix = dynamic_mix
         self.ewma_halflife = ewma_halflife
         self.min_agent_weight = min_agent_weight
         self.corr_penalty = float(corr_penalty)
         self.shrink = float(shrink)
-        # Cost control: without this, hourly full rebalance kills CS alpha (see diagnosis)
         self.rebalance_alpha = float(rebalance_alpha)
         self.min_rebalance_l1 = float(min_rebalance_l1)
+        self.dyn_window = int(dyn_window)
+        self.dyn_temperature = float(dyn_temperature)
+        self.dyn_floor = float(dyn_floor)
+        self.dyn_ceil = float(dyn_ceil)
+
         self._perf_ewma: dict[str, float] = {k: 0.0 for k in self.prior}
         self._alpha = 1.0 - np.exp(-np.log(2) / max(ewma_halflife, 1.0))
+        self._pnl_hist: dict[str, deque[float]] = {
+            k: deque(maxlen=max(self.dyn_window, 8)) for k in self.prior
+        }
         self._last_signals: dict[str, SignalPacket] = {}
         self._history_agent_w: list[dict[str, float]] = []
         self._prev_weights: np.ndarray | None = None
         self.regime_scale: dict[str, float] = {}
+        self._last_dyn_prior: dict[str, float] = {}
 
     def setup(self, context: dict[str, Any]) -> None:
         if "agent_prior" in context and context["agent_prior"]:
@@ -74,47 +93,137 @@ class MetaAgent(BaseAgent):
         self.shrink = float(context.get("meta_shrink", self.shrink))
         self.rebalance_alpha = float(context.get("rebalance_alpha", self.rebalance_alpha))
         self.min_rebalance_l1 = float(context.get("min_rebalance_l1", self.min_rebalance_l1))
+        self.dynamic_mix = bool(context.get("dynamic_mix", self.dynamic_mix))
+        self.dyn_window = int(context.get("dyn_window", self.dyn_window))
+        self.dyn_temperature = float(context.get("dyn_temperature", self.dyn_temperature))
+        self.dyn_floor = float(context.get("dyn_floor", self.dyn_floor))
+        self.dyn_ceil = float(context.get("dyn_ceil", self.dyn_ceil))
+        for k in self.prior:
+            self._pnl_hist.setdefault(k, deque(maxlen=max(self.dyn_window, 8)))
+            self._pnl_hist[k] = deque(self._pnl_hist[k], maxlen=max(self.dyn_window, 8))
         self._prev_weights = None
         logger.info(
-            "[MetaAgent] prior={} adaptive={} corr_penalty={} shrink={} rebal_α={} min_L1={}",
+            "[MetaAgent] prior={} adaptive={} dynamic_mix={} win={} τ={} rebal_α={} min_L1={}",
             self.prior,
             self.adaptive,
-            self.corr_penalty,
-            self.shrink,
+            self.dynamic_mix,
+            self.dyn_window,
+            self.dyn_temperature,
             self.rebalance_alpha,
             self.min_rebalance_l1,
         )
 
     def set_regime_scales(self, scales: dict[str, float]) -> None:
-        """RegimeAgent multiplies prior per agent (e.g. {'momentum': 1.2, 'mean_reversion': 0.7})."""
         self.regime_scale = {k: float(v) for k, v in scales.items()}
 
     def update_performance(self, agent_name: str, step_pnl: float) -> None:
+        pnl = float(step_pnl)
         prev = self._perf_ewma.get(agent_name, 0.0)
-        self._perf_ewma[agent_name] = (1 - self._alpha) * prev + self._alpha * float(step_pnl)
+        self._perf_ewma[agent_name] = (1 - self._alpha) * prev + self._alpha * pnl
+        if agent_name not in self._pnl_hist:
+            self._pnl_hist[agent_name] = deque(maxlen=max(self.dyn_window, 8))
+        self._pnl_hist[agent_name].append(pnl)
+
+    def _rolling_score(self, name: str) -> float:
+        """Score recent agent PnL net of a turnover tax (cost-aware ranking)."""
+        hist = list(self._pnl_hist.get(name, []))
+        if not hist:
+            return 0.0
+        arr = np.asarray(hist, dtype=np.float64)
+        s = float(arr.sum())
+        sd = float(arr.std(ddof=1)) if len(arr) >= 4 else 0.0
+        sharpe_like = float(arr.mean() / (sd + 1e-8)) if sd > 1e-10 else 0.0
+        # tax high-churn agents: use ewma of |step pnl| instability as proxy when
+        # weight-path turnover not stored; negative total already hurts
+        churn_proxy = float(np.mean(np.abs(arr - arr.mean()))) if len(arr) >= 4 else 0.0
+        # tax high-churn agents; mean_reversion most toxic at 1H
+        tax = 0.55 if name == "mean_reversion" else (0.25 if name == "rl" else 0.12)
+        return s + 0.20 * sharpe_like - tax * churn_proxy * len(arr)
+
+    def _dynamic_prior_scales(self) -> dict[str, float]:
+        """
+        Renormalize momentum / quality / mean_reversion mix from recent returns.
+
+        Softmax on rolling scores with floor/ceil so one agent cannot monopolize.
+        Other agents (rl, funding) keep base prior scale = 1.0.
+        """
+        scales = {k: 1.0 for k in self.prior}
+        if not self.dynamic_mix or not self.adaptive:
+            return scales
+
+        names = [n for n in _DYNAMIC_AGENTS if n in self.prior and self.prior.get(n, 0) > 0]
+        if len(names) < 2:
+            return scales
+
+        scores = np.array([self._rolling_score(n) for n in names], dtype=np.float64)
+        # center for numerical stability
+        scores = scores - scores.max()
+        ex = np.exp(self.dyn_temperature * scores)
+        if not np.isfinite(ex).all() or ex.sum() < 1e-12:
+            return scales
+        probs = ex / ex.sum()
+
+        # map softmax mass back onto original prior mass of the dynamic trio
+        base_mass = sum(float(self.prior.get(n, 0.0)) for n in names)
+        if base_mass <= 1e-12:
+            return scales
+
+        # desired absolute prior for each dynamic agent
+        desired = {n: float(probs[i]) * base_mass for i, n in enumerate(names)}
+        # clamp and renormalize within trio
+        for n in names:
+            desired[n] = float(np.clip(desired[n], self.dyn_floor * base_mass, self.dyn_ceil * base_mass))
+        s = sum(desired.values())
+        if s > 1e-12:
+            for n in names:
+                desired[n] *= base_mass / s
+
+        for n in names:
+            base = float(self.prior.get(n, 0.0))
+            scales[n] = (desired[n] / base) if base > 1e-12 else 1.0
+
+        self._last_dyn_prior = {
+            n: float(self.prior.get(n, 0.0)) * scales[n] * self.regime_scale.get(n, 1.0) for n in names
+        }
+        return scales
 
     def _blend_weights(self, signals: dict[str, SignalPacket]) -> dict[str, float]:
+        dyn_scales = self._dynamic_prior_scales()
         raw: dict[str, float] = {}
         wmat: dict[str, np.ndarray] = {}
         for name, pkt in signals.items():
             if not np.any(np.abs(pkt.weights) > 1e-12) and pkt.confidence <= 0:
                 continue
-            prior = self.prior.get(name, 0.1) * self.regime_scale.get(name, 1.0)
+            # Base prior must stay >0. Floor on zero prior was leaking mix mass
+            # (min_agent_weight * max(prior, 0.05) → quality still got ~0.2% with prior=0).
+            base_prior = float(self.prior.get(name, 0.0))
+            if base_prior <= 1e-12:
+                continue
+            prior = (
+                base_prior
+                * self.regime_scale.get(name, 1.0)
+                * dyn_scales.get(name, 1.0)
+            )
+            if prior <= 1e-12:
+                continue
             conf = max(float(pkt.confidence), 1e-3)
             perf = self._perf_ewma.get(name, 0.0)
-            perf_mult = 1.0 + np.tanh(perf * 50.0)
+            # stronger than before: 80x so recent PnL moves mix faster
+            perf_mult = 1.0 + np.tanh(perf * 80.0)
             if not self.adaptive:
                 perf_mult = 1.0
-            raw[name] = max(prior * conf * perf_mult, self.min_agent_weight * max(prior, 0.05))
-            wmat[name] = pkt.weights.astype(np.float64)
+            # Floor only scales with positive prior — never invent weight for disabled agents
+            raw[name] = max(prior * conf * perf_mult, self.min_agent_weight * base_prior)
+            ww = np.asarray(pkt.weights, dtype=np.float64).reshape(-1)
+            wmat[name] = np.where(np.isfinite(ww), ww, 0.0)
 
         if self.corr_penalty > 0 and len(wmat) >= 2:
             return diversity_adjusted_weights(raw, wmat, corr_penalty=self.corr_penalty)
 
         total = sum(raw.values())
         if total <= 1e-12:
-            n = max(len(signals), 1)
-            return {k: 1.0 / n for k in signals}
+            # Do NOT invent equal mix over disabled/zero-prior agents
+            return {}
         return {k: v / total for k, v in raw.items()}
 
     def combine(self, signals: dict[str, SignalPacket], target_gross: float | None = None) -> PortfolioDecision:
@@ -123,7 +232,6 @@ class MetaAgent(BaseAgent):
             if self._last_signals:
                 n = next(iter(self._last_signals.values())).weights.shape[0]
             if n <= 0:
-                # prefer configured universe length only as last resort
                 n = self.cfg.n_assets or 1
             z = np.zeros(n, dtype=np.float64)
             return PortfolioDecision(
@@ -131,12 +239,51 @@ class MetaAgent(BaseAgent):
             )
 
         n = next(iter(signals.values())).weights.shape[0]
-        agent_w = self._blend_weights(signals)
-        blended = np.zeros(n, dtype=np.float64)
+        # Sanitize each packet so NaN factor rows cannot poison the blend
+        clean: dict[str, SignalPacket] = {}
         for name, pkt in signals.items():
-            blended += agent_w.get(name, 0.0) * pkt.weights.astype(np.float64)
+            w = np.asarray(pkt.weights, dtype=np.float64).reshape(-1)
+            w = np.where(np.isfinite(w), w, 0.0)
+            if w.shape[0] != n:
+                if w.shape[0] < n:
+                    w = np.pad(w, (0, n - w.shape[0]))
+                else:
+                    w = w[:n]
+            sc = np.asarray(pkt.scores, dtype=np.float64).reshape(-1)
+            sc = np.where(np.isfinite(sc), sc, 0.0)
+            if sc.shape[0] != n:
+                sc = np.resize(sc, n)
+            clean[name] = SignalPacket(
+                agent=pkt.agent,
+                scores=sc,
+                weights=w,
+                confidence=float(pkt.confidence) if np.isfinite(float(pkt.confidence)) else 0.0,
+                meta=pkt.meta,
+            )
+
+        agent_w = self._blend_weights(clean)
+        if not agent_w:
+            z = np.zeros(n, dtype=np.float64)
+            self._last_signals = clean
+            self._history_agent_w.append({})
+            return PortfolioDecision(
+                weights=z,
+                gross=0.0,
+                net=0.0,
+                allowed=True,
+                reasons=["no positive-prior agents"],
+                agent_weights={},
+                signals={k: v.to_dict() for k, v in clean.items()},
+                risk_scale=1.0,
+            )
+
+        blended = np.zeros(n, dtype=np.float64)
+        for name, pkt in clean.items():
+            blended += agent_w.get(name, 0.0) * pkt.weights
 
         gross_cap = float(target_gross if target_gross is not None else self.cfg.target_gross)
+        if not np.isfinite(gross_cap) or gross_cap < 0:
+            gross_cap = float(self.cfg.target_gross or 1.0)
         weights = project_market_neutral(blended, target_gross=gross_cap)
         if self.shrink > 0:
             weights = project_market_neutral(
@@ -144,10 +291,11 @@ class MetaAgent(BaseAgent):
                 target_gross=gross_cap,
             )
 
-        # Cost-aware book: smooth + skip micro rebalances (critical for 1H CS profitability)
         prev = self._prev_weights
         if prev is None or prev.shape != weights.shape:
             prev = np.zeros_like(weights)
+        else:
+            prev = np.where(np.isfinite(prev), prev, 0.0)
         if self.rebalance_alpha < 1.0 - 1e-12:
             weights = smooth_weights(
                 prev, weights, alpha=self.rebalance_alpha, target_gross=gross_cap
@@ -156,6 +304,8 @@ class MetaAgent(BaseAgent):
             weights = gate_rebalance(
                 prev, weights, min_l1=self.min_rebalance_l1, target_gross=gross_cap
             )
+        # Final finite guard
+        weights = np.where(np.isfinite(weights), weights, 0.0)
         self._prev_weights = weights.copy()
 
         decision = PortfolioDecision(
@@ -165,38 +315,58 @@ class MetaAgent(BaseAgent):
             allowed=True,
             reasons=[],
             agent_weights=agent_w,
-            signals={k: v.to_dict() for k, v in signals.items()},
+            signals={k: v.to_dict() for k, v in clean.items()},
             risk_scale=1.0,
         )
-        self._last_signals = signals
+        self._last_signals = clean
         self._history_agent_w.append(dict(agent_w))
         self.publish(
             "meta.decision",
             {
                 "agent_weights": agent_w,
+                "dynamic_prior": dict(self._last_dyn_prior),
+                "perf_ewma": dict(self._perf_ewma),
                 "gross": decision.gross,
                 "net": decision.net,
                 "regime_scale": self.regime_scale,
-                "perf_ewma": dict(self._perf_ewma),
                 "turnover_vs_prev": float(np.sum(np.abs(weights - prev))),
             },
         )
         return decision
 
     def attribution(self, realized_ret: np.ndarray) -> dict[str, float]:
+        """Update skill ranking on unit-gross agent PnL; report mix-weighted contrib.
+
+        Each signal packet is projected to target_gross, so raw sum(w·r) ranks skill
+        fairly. Dashboard / step logs should show mix-weighted contribution so the
+        numbers sum toward portfolio PnL rather than N× gross PnL.
+        """
+        aw = self._history_agent_w[-1] if self._history_agent_w else {}
+        ret = np.asarray(realized_ret, dtype=np.float64).reshape(-1)
+        ret = np.where(np.isfinite(ret), ret, 0.0)
         out: dict[str, float] = {}
         for name, pkt in self._last_signals.items():
-            out[name] = float(np.sum(pkt.weights * realized_ret))
-            self.update_performance(name, out[name])
+            w = np.asarray(pkt.weights, dtype=np.float64).reshape(-1)
+            w = np.where(np.isfinite(w), w, 0.0)
+            if w.shape != ret.shape:
+                m = min(w.size, ret.size)
+                raw = float(np.sum(w[:m] * ret[:m])) if m else 0.0
+            else:
+                raw = float(np.sum(w * ret))
+            if not np.isfinite(raw):
+                raw = 0.0
+            self.update_performance(name, raw)
+            out[name] = raw * float(aw.get(name, 0.0))
         return out
 
     def agent_weight_history(self) -> list[dict[str, float]]:
         return list(self._history_agent_w)
 
     def reset_state(self) -> None:
-        """Clear adaptive state between backtest runs."""
         self._history_agent_w = []
         self._perf_ewma = {k: 0.0 for k in self.prior}
+        self._pnl_hist = {k: deque(maxlen=max(self.dyn_window, 8)) for k in self.prior}
         self.regime_scale = {}
         self._last_signals = {}
         self._prev_weights = None
+        self._last_dyn_prior = {}

@@ -10,13 +10,23 @@ def project_market_neutral(
     target_gross: float = 1.0,
     eps: float = 1e-8,
 ) -> np.ndarray:
-    """Dollar-neutral projection: sum(w)≈0, sum(|w|)≈target_gross."""
+    """Dollar-neutral projection: sum(w)≈0, sum(|w|)≈target_gross.
+
+    Non-finite scores (NaN/inf) are zeroed before projection so a bad factor
+    column cannot poison the whole book into all-NaN weights.
+    """
     a = np.asarray(action, dtype=np.float64).reshape(-1)
+    a = np.where(np.isfinite(a), a, 0.0)
+    if a.size == 0:
+        return a
+    tg = float(target_gross)
+    if not np.isfinite(tg) or tg < 0:
+        tg = 0.0
     w = a - np.mean(a)
-    l1 = np.sum(np.abs(w))
-    if l1 < eps:
+    l1 = float(np.sum(np.abs(w)))
+    if l1 < eps or tg <= eps:
         return np.zeros_like(w)
-    return (w / l1 * float(target_gross)).astype(np.float64)
+    return (w / l1 * tg).astype(np.float64)
 
 
 def smooth_weights(
@@ -30,10 +40,15 @@ def smooth_weights(
 
     alpha=1 → full rebalance every bar (max turnover).
     alpha=0.25 → ~4-bar half-life, much lower turnover / costs.
+    Non-finite entries in prev/target are treated as 0.
     """
     alpha = float(np.clip(alpha, 0.0, 1.0))
+    if not np.isfinite(alpha):
+        alpha = 1.0
     p = np.asarray(prev, dtype=np.float64).reshape(-1)
     t = np.asarray(target, dtype=np.float64).reshape(-1)
+    p = np.where(np.isfinite(p), p, 0.0)
+    t = np.where(np.isfinite(t), t, 0.0)
     if p.shape != t.shape:
         return project_market_neutral(t, target_gross=target_gross, eps=eps)
     blended = (1.0 - alpha) * p + alpha * t
@@ -48,10 +63,12 @@ def gate_rebalance(
 ) -> np.ndarray:
     """Hold previous book unless L1 change exceeds min_l1 (skip noise trades)."""
     p = np.asarray(prev, dtype=np.float64).reshape(-1)
+    p = np.where(np.isfinite(p), p, 0.0)
     t = project_market_neutral(target, target_gross=target_gross)
     if p.shape != t.shape:
         return t
-    if float(np.sum(np.abs(t - p))) < float(min_l1):
+    thr = float(min_l1) if np.isfinite(float(min_l1)) else 0.0
+    if float(np.sum(np.abs(t - p))) < thr:
         return p.copy()
     return t
 
@@ -139,8 +156,14 @@ def shrink_to_equal(weights: np.ndarray, intensity: float = 0.0) -> np.ndarray:
 
 
 def bars_per_calendar_day(timeframe: str) -> int:
-    """Bars in one UTC calendar day for daily-loss accounting."""
-    tf = str(timeframe).strip().upper()
+    """Bars in one UTC calendar day for daily-loss accounting.
+
+    Unknown / empty timeframe → 24 (1H default). Never returns 0.
+    """
+    raw = str(timeframe or "").strip()
+    if not raw:
+        return 24
+    tf = raw.upper()
     mapping = {
         "1M": 24 * 60,
         "5M": 24 * 12,
@@ -152,18 +175,21 @@ def bars_per_calendar_day(timeframe: str) -> int:
         "6H": 4,
         "12H": 2,
         "1D": 1,
+        "1W": 1,  # weekly bars: treat as 1 "day unit" for kill switch pacing
     }
-    # lowercase minute forms
-    if timeframe.endswith("m") and not timeframe.endswith("M"):
+    # lowercase minute forms (e.g. 15m)
+    if raw.endswith("m") and not raw.endswith("M") and not raw.endswith("mo"):
         try:
-            mins = int(timeframe[:-1])
-            return max(1, (24 * 60) // mins)
+            mins = int(raw[:-1])
+            if mins > 0:
+                return max(1, (24 * 60) // mins)
         except ValueError:
             pass
     if tf.endswith("H") and tf[:-1].isdigit():
         h = int(tf[:-1])
-        return max(1, 24 // h)
-    return int(mapping.get(tf, 24))
+        if h > 0:
+            return max(1, 24 // h)
+    return max(1, int(mapping.get(tf, 24)))
 
 
 def annualize_factor(timeframe: str) -> float:

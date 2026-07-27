@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -10,8 +11,10 @@ from loguru import logger
 from tl_trading.agents.base import AgentRole, BaseAgent, MessageBus, PortfolioDecision
 from tl_trading.config import AppConfig
 from tl_trading.features.cross_asset import compress_weights_by_corr
+from tl_trading.paper.position_budget import PositionBudget, apply_position_budget, weights_to_side_notionals
 from tl_trading.paper.risk import RiskManager, RiskState
 from tl_trading.utils.math import bars_per_calendar_day, project_market_neutral
+from tl_trading.utils.robust import sanitize_weights
 
 
 class RiskAgent(BaseAgent):
@@ -41,6 +44,12 @@ class RiskAgent(BaseAgent):
         self.corr_window = 72
         self._returns: np.ndarray | None = None
         self._t_cursor = 0
+        self.budget = PositionBudget()
+        self._last_notionals: dict[str, float] = {}
+        # UTC calendar day for daily-loss baseline (None until first sync/setup)
+        self._calendar_day: str | None = None
+        # True once live broker equity has established day_start (avoids 10k cfg vs 5k demo false kill)
+        self._broker_equity_seeded: bool = False
 
     def setup(self, context: dict[str, Any]) -> None:
         eq = float(context.get("initial_equity", self.cfg.backtest.initial_equity))
@@ -64,6 +73,16 @@ class RiskAgent(BaseAgent):
         self.bars_per_day = int(
             risk_cfg.get("bars_per_day", bars_per_calendar_day(self.cfg.timeframe))
         )
+        # Notional / long-short budget (USDT). 0 = weight-only mode.
+        self.budget = PositionBudget(
+            max_gross=float(risk_cfg.get("max_gross", self.rm.max_gross)),
+            max_weight=float(risk_cfg.get("max_weight", self.rm.max_weight)),
+            max_net=float(risk_cfg.get("max_net", self.rm.max_net)),
+            max_gross_notional=float(risk_cfg.get("max_gross_notional", 0.0)),
+            max_side_notional=float(risk_cfg.get("max_side_notional", 0.0)),
+            max_name_notional=float(risk_cfg.get("max_name_notional", 0.0)),
+            leverage=float(risk_cfg.get("leverage", 1.0)),
+        )
 
         panel = context.get("panel")
         self._returns = (
@@ -75,6 +94,9 @@ class RiskAgent(BaseAgent):
         self._ret_buf.clear()
         self._bars_in_day = 0
         self._killed_logged = False
+        self._calendar_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        # Config equity is a placeholder until broker reports real balance.
+        self._broker_equity_seeded = bool(context.get("broker_equity_seeded", False))
         logger.info(
             "[RiskAgent] gross={} weight={} daily_loss%={} net={} bars/day={} cluster={}",
             self.rm.max_gross,
@@ -95,22 +117,56 @@ class RiskAgent(BaseAgent):
         self.state.day_start_equity = float(equity)
         self.state.equity = float(equity)
         self._bars_in_day = 0
+        self._calendar_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def sync_equity(self, equity: float) -> None:
+        """Update live equity; roll day_start only on UTC calendar day change.
+
+        Correct daily-loss semantics:
+          - first broker equity after setup → seed day_start (cfg 10k vs demo 5k must not kill)
+          - same calendar day → keep day_start_equity, only refresh equity
+          - new calendar day → day_start_equity = equity
+        Never call mark_new_day on every paper tick after the day is established.
+        """
+        eq = float(equity)
+        if not np.isfinite(eq) or eq <= 0:
+            return
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if not self._broker_equity_seeded:
+            self.mark_new_day(eq)
+            self._calendar_day = day
+            self._broker_equity_seeded = True
+            logger.info("[RiskAgent] seeded day_start from broker equity={:.4f}", eq)
+            return
+        if self._calendar_day is None or day != self._calendar_day:
+            self.mark_new_day(eq)
+            self._calendar_day = day
+            return
+        self.update_equity(eq)
 
     def _enforce_caps(self, w: np.ndarray) -> np.ndarray:
+        """Clip per-name + gross while preserving dollar neutrality (sum≈0).
+
+        Wrong: final bare np.clip without re-projection → net can leave 0.
+        Right: clip → project_market_neutral under min(gross_cap, current L1).
+        """
         max_w = self.rm.max_weight
         gross_cap = self.rm.max_gross
         out = project_market_neutral(
             w, target_gross=min(gross_cap, float(np.sum(np.abs(w))) or gross_cap)
         )
-        for _ in range(10):
+        for _ in range(12):
             if not np.any(np.abs(out) > max_w + 1e-12):
                 break
             out = np.clip(out, -max_w, max_w)
-            out = out - np.mean(out)
             l1 = float(np.sum(np.abs(out)))
-            if l1 > gross_cap + 1e-12:
-                out = out / l1 * gross_cap
-        return np.clip(out, -max_w, max_w)
+            out = project_market_neutral(out, target_gross=min(gross_cap, l1 or gross_cap))
+        # final safety: clip then one last neutral project (never leave bare clip)
+        if np.any(np.abs(out) > max_w + 1e-12):
+            out = np.clip(out, -max_w, max_w)
+            l1 = float(np.sum(np.abs(out)))
+            out = project_market_neutral(out, target_gross=min(gross_cap, l1 or gross_cap))
+        return out
 
     def _cluster_compress(self, w: np.ndarray) -> np.ndarray:
         if not self.corr_compress or self._returns is None:
@@ -140,7 +196,8 @@ class RiskAgent(BaseAgent):
 
     def filter(self, decision: PortfolioDecision) -> PortfolioDecision:
         if self.state.killed:
-            z = np.zeros_like(decision.weights)
+            raw = np.asarray(decision.weights, dtype=np.float64).reshape(-1)
+            z = np.zeros_like(raw) if raw.size else np.zeros(0, dtype=np.float64)
             out = PortfolioDecision(
                 weights=z,
                 gross=0.0,
@@ -156,11 +213,28 @@ class RiskAgent(BaseAgent):
                 self._killed_logged = True
             return out
 
-        w = self._enforce_caps(decision.weights.astype(np.float64))
+        w = sanitize_weights(decision.weights)
+        if w.size == 0:
+            return PortfolioDecision(
+                weights=w,
+                gross=0.0,
+                net=0.0,
+                allowed=False,
+                reasons=["empty weights"],
+                agent_weights=decision.agent_weights,
+                signals=decision.signals,
+                risk_scale=0.0,
+            )
+        w = self._enforce_caps(w)
         w = self._cluster_compress(w)
         w = self._enforce_caps(w)
         scale = self._vol_scale()
         w = self._enforce_caps(w * scale)
+        # Absolute notional budgets (long/short USDT caps) — used in retrain + live
+        w = apply_position_budget(w, equity=float(self.state.equity), budget=self.budget)
+        self._last_notionals = weights_to_side_notionals(
+            w, equity=float(self.state.equity), leverage=self.budget.leverage
+        )
 
         ok, reasons = self.rm.allow_trade(self.state, w)
         if not ok:
@@ -194,8 +268,28 @@ class RiskAgent(BaseAgent):
         return out
 
     def on_step_return(self, step_ret: float) -> None:
-        self._ret_buf.append(float(step_ret))
-        self.state.equity *= 1.0 + float(step_ret)
+        """Apply one bar portfolio return to equity + daily-loss kill switch.
+
+        Non-finite / absurd step_ret is ignored so a bad bar cannot poison
+        equity to NaN and disable all subsequent risk checks.
+        """
+        try:
+            r = float(step_ret)
+        except (TypeError, ValueError):
+            return
+        if not np.isfinite(r) or abs(r) > 10.0:  # >1000% bar is data/error, not real 1H ret
+            logger.warning("[RiskAgent] ignoring non-finite/absurd step_ret={}", step_ret)
+            return
+        if not np.isfinite(self.state.equity) or self.state.equity <= 0:
+            # recover from prior poison if possible
+            if np.isfinite(self.state.day_start_equity) and self.state.day_start_equity > 0:
+                self.state.equity = float(self.state.day_start_equity)
+            else:
+                self.state.equity = float(self.cfg.backtest.initial_equity)
+        self._ret_buf.append(r)
+        self.state.equity *= 1.0 + r
+        if not np.isfinite(self.state.equity) or self.state.equity <= 0:
+            self.state.equity = max(float(self.state.day_start_equity or 0.0), 1e-6)
         self._bars_in_day += 1
         if self._bars_in_day >= self.bars_per_day:
             self.state.day_start_equity = self.state.equity
