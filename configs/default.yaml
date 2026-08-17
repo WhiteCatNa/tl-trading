@@ -1,6 +1,6 @@
 universe_file: configs/universe.yaml
 timeframe: 1H
-lookback_days: 1095         # require three years of requested history for OOS validation
+lookback_days: 1900        # five years plus feature warm-up and exchange-gap buffer
 seq_len: 32
 target_gross: 1.0
 fee_bps: 5.0

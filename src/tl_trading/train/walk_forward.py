@@ -93,7 +93,8 @@ def expanding_oos_windows(
 ) -> list[TimeSplit]:
     """Non-overlapping expanding-style OOS windows (most recent last).
 
-    Each fold is a contiguous test block of size ~n*test_frac. Fields:
+    ``test_frac`` is the aggregate OOS share. Each fold is a contiguous,
+    non-overlapping test block of size approximately ``n*test_frac/n_folds``. Fields:
       train_end = test_start (bars before are the train prefix, unused by pure OOS roll)
       val_end   = test_start (no separate val)
       test_end  = exclusive end index of the OOS window
@@ -109,7 +110,7 @@ def expanding_oos_windows(
     if not (tf == tf) or tf <= 0:
         tf = 0.08
     tf = min(max(tf, 0.01), 0.5)
-    test_size = max(int(n * tf), 80)
+    test_size = max(int(n * tf / n_folds), 80)
     if test_size >= n:
         return []
     folds: list[TimeSplit] = []

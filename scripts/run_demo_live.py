@@ -33,7 +33,7 @@ from loguru import logger
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+from tl_trading.agents.orchestrator import MultiAgentSystem, system_from_yaml
 from tl_trading.config import load_config
 from tl_trading.paper.broker import assert_demo_order_environment
 from tl_trading.utils.logging import setup_logging
@@ -49,25 +49,11 @@ def _agents_cfg(path: str) -> tuple[dict, dict]:
 
 def _build_system(cfg, agents_path: str, model: str | None, dry_run: bool, no_rl: bool) -> MultiAgentSystem:
     sys_raw, risk_raw = _agents_cfg(agents_path)
-    # Fallbacks = best OOS book (ir_mom_24 pure mom · α0.18 · gate0.20)
-    system = SystemConfig(
-        enable_momentum=bool(sys_raw.get("enable_momentum", True)),
-        enable_mean_reversion=bool(sys_raw.get("enable_mean_reversion", False)),
-        enable_funding=bool(sys_raw.get("enable_funding", False)),
-        enable_quality=bool(sys_raw.get("enable_quality", False)),
-        enable_rl=bool(sys_raw.get("enable_rl", False)) and not no_rl and bool(model),
-        enable_regime=bool(sys_raw.get("enable_regime", True)),
-        adaptive_meta=bool(sys_raw.get("adaptive_meta", True)),
-        agent_prior=sys_raw.get("agent_prior"),
-        vol_target=sys_raw.get("vol_target"),
+    system = system_from_yaml(
+        {"system": sys_raw},
+        no_rl=no_rl,
         model_path=model,
-        corr_penalty=float(sys_raw.get("corr_penalty", 0.0)),
-        meta_shrink=float(sys_raw.get("meta_shrink", 0.0)),
-        rebalance_alpha=float(sys_raw.get("rebalance_alpha", 0.18)),
-        min_rebalance_l1=float(sys_raw.get("min_rebalance_l1", 0.20)),
-        dynamic_mix=bool(sys_raw.get("dynamic_mix", False)),
-        dyn_window=int(sys_raw.get("dyn_window", 72)),
-        dyn_temperature=float(sys_raw.get("dyn_temperature", 4.0)),
+        require_model_for_rl=True,
     )
     return MultiAgentSystem(cfg, system=system, dry_run=dry_run, risk_cfg=risk_raw)
 

@@ -40,6 +40,8 @@ class EnvConfig(BaseModel):
     min_rebalance_l1: float = 0.20
     initial_equity: float = 10_000.0
     random_start: bool = True
+    risk_free_rate: float = 0.03
+    trading_days_per_year: int = 252
 
 
 class TrainConfig(BaseModel):

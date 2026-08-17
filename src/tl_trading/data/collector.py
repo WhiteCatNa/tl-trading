@@ -13,6 +13,26 @@ from tl_trading.data.okx_client import OkxClient
 from tl_trading.data.storage import load_ohlcv, raw_path, save_ohlcv
 
 
+def _ts_ms(ts: pd.Timestamp) -> int:
+    t = pd.Timestamp(ts)
+    if t.tzinfo is None:
+        t = t.tz_localize("UTC")
+    else:
+        t = t.tz_convert("UTC")
+    return int(t.timestamp() * 1000)
+
+
+def _concat_ohlcv(parts: list[pd.DataFrame]) -> pd.DataFrame:
+    nonempty = [p for p in parts if p is not None and not p.empty]
+    if not nonempty:
+        return pd.DataFrame()
+    out = pd.concat(nonempty, ignore_index=True)
+    if "ts" in out.columns:
+        out["ts"] = pd.to_datetime(out["ts"], utc=True)
+        out = out.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+    return out
+
+
 def collect_symbol(
     client: OkxClient,
     symbol: SymbolSpec,
@@ -20,14 +40,53 @@ def collect_symbol(
     since_ms: int,
     raw_dir: str | Path,
     use_funding: bool = False,
+    *,
+    full_refresh: bool = False,
+    max_bars: int = 60_000,
 ) -> Path:
     logger.info("Collecting {} ({}) ...", symbol.okx_id, timeframe)
+    path = raw_path(raw_dir, symbol.okx_id, timeframe)
+    existing = pd.DataFrame()
+    if not full_refresh and path.exists():
+        try:
+            existing = load_ohlcv(path)
+        except Exception as exc:
+            logger.warning("Could not load existing {}: {}", path, exc)
+            existing = pd.DataFrame()
+
+    fetch_since = int(since_ms)
+    prefix = pd.DataFrame()
+    if not existing.empty and "ts" in existing.columns:
+        last_ms = _ts_ms(pd.to_datetime(existing["ts"], utc=True).max())
+        first_ms = _ts_ms(pd.to_datetime(existing["ts"], utc=True).min())
+        overlap_ms = 2 * 86400 * 1000
+        fetch_since = max(int(since_ms), last_ms - overlap_ms)
+        logger.info(
+            "Incremental {} tail from {} (existing {} bars, last_ms={})",
+            symbol.okx_id,
+            fetch_since,
+            len(existing),
+            last_ms,
+        )
+        if first_ms > int(since_ms) + 3 * 3600 * 1000:
+            logger.info("Backfilling {} prefix {} → {}", symbol.okx_id, since_ms, first_ms)
+            prefix = client.fetch_ohlcv_range(
+                okx_id=symbol.okx_id,
+                ccxt_symbol=symbol.ccxt_symbol,
+                timeframe=timeframe,
+                since_ms=int(since_ms),
+                until_ms=first_ms,
+                max_bars=max_bars,
+            )
+
     df = client.fetch_ohlcv_range(
         okx_id=symbol.okx_id,
         ccxt_symbol=symbol.ccxt_symbol,
         timeframe=timeframe,
-        since_ms=since_ms,
+        since_ms=fetch_since,
+        max_bars=max_bars,
     )
+    df = _concat_ohlcv([prefix, existing, df])
     if df.empty:
         raise RuntimeError(f"No OHLCV data for {symbol.okx_id}")
 
@@ -52,9 +111,20 @@ def collect_symbol(
     return path
 
 
-def collect_universe(cfg: AppConfig, client: OkxClient | None = None) -> dict[str, Path]:
+def collect_universe(
+    cfg: AppConfig,
+    client: OkxClient | None = None,
+    *,
+    full_refresh: bool = False,
+) -> dict[str, Path]:
     client = client or OkxClient(demo=True)
     since_ms = int((time.time() - cfg.lookback_days * 86400) * 1000)
+    logger.info(
+        "Collecting {} days of {} history from OKX (full_refresh={})",
+        cfg.lookback_days,
+        cfg.timeframe,
+        full_refresh,
+    )
     Path(cfg.raw_dir).mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
     for sym in cfg.symbols:
@@ -66,6 +136,7 @@ def collect_universe(cfg: AppConfig, client: OkxClient | None = None) -> dict[st
                 since_ms=since_ms,
                 raw_dir=cfg.raw_dir,
                 use_funding=cfg.features.use_funding,
+                full_refresh=full_refresh,
             )
         except Exception as e:
             logger.error("Failed {}: {}", sym.okx_id, e)

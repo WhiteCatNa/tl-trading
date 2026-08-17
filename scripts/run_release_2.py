@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", default="configs/default.yaml")
     p.add_argument("--agents-config", default="configs/agents.yaml")
     p.add_argument("--folds", type=int, default=4)
-    p.add_argument("--test-frac", type=float, default=0.08)
+    p.add_argument("--test-frac", type=float, default=0.30)
     p.add_argument("--min-train", type=int, default=800)
     p.add_argument("--skip-pytest", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--skip-audit", action="store_true", help="reuse existing logs/audit/latest.json")

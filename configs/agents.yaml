@@ -4,13 +4,14 @@
 # Live cadence: default 24h (scripts/run_demo_live.py --interval 86400)
 system:
   enable_momentum: true
-  enable_mean_reversion: false   # cost-toxic at 1H under 5+2 bps
+  enable_mean_reversion: true    # composite profile: contrarian/stat-arb proxy
   enable_funding: false
+  enable_volatility: true        # perpetual-vol proxy; options data unavailable
   enable_quality: false          # pure best single-factor path
   enable_rl: false
   enable_regime: true
   adaptive_meta: true
-  corr_penalty: 0.0              # single agent — no diversity mix needed
+  corr_penalty: 0.50             # active composite diversity penalty
   meta_shrink: 0.0
   rebalance_alpha: 0.18          # EMA smooth
   min_rebalance_l1: 0.20         # L1 gate — skip micro rebalances
@@ -22,9 +23,10 @@ system:
   refresh_data: false
 
   agent_prior:
-    momentum: 1.0
+    momentum: 0.34
     quality: 0.0
-    mean_reversion: 0.0
+    mean_reversion: 0.33
+    volatility: 0.33
     rl: 0.0
     funding: 0.0
 
@@ -32,6 +34,9 @@ risk:
   max_gross: 1.0
   max_weight: 0.22
   max_daily_loss_pct: 3.0
+  max_drawdown_pct: 5.0
+  var_limit_pct: 3.0
+  kelly_cap_pct: 2.0
   max_net: 0.05
   corr_compress: true
   corr_thresh: 0.70

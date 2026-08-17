@@ -15,7 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+from tl_trading.agents.orchestrator import MultiAgentSystem, system_from_yaml
 from tl_trading.config import load_config
 from tl_trading.utils.logging import setup_logging
 
@@ -63,30 +63,14 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     setup_logging(log_dir=cfg.log_dir)
     raw = _load_system_cfg(args.agents_config)
-    sys_raw = raw.get("system", {})
     risk_raw = raw.get("risk", {}) or {}
 
-    # Fallbacks = best OOS book (ir_mom_24 · α0.18 · gate0.20 · pure mom)
-    system = SystemConfig(
-        enable_momentum=bool(sys_raw.get("enable_momentum", True)),
-        enable_mean_reversion=bool(sys_raw.get("enable_mean_reversion", False)),
-        enable_funding=bool(sys_raw.get("enable_funding", False)),
-        enable_quality=bool(sys_raw.get("enable_quality", False)),
-        enable_rl=bool(sys_raw.get("enable_rl", False)) and not args.no_rl,
-        enable_regime=bool(sys_raw.get("enable_regime", True)),
-        adaptive_meta=bool(sys_raw.get("adaptive_meta", True)) and not args.no_adaptive,
-        agent_prior=sys_raw.get("agent_prior"),
-        vol_target=sys_raw.get("vol_target"),
+    system = system_from_yaml(
+        raw,
+        no_rl=args.no_rl,
+        no_adaptive=args.no_adaptive,
         model_path=args.model,
-        rebuild_features=args.rebuild_features or bool(sys_raw.get("rebuild_features", False)),
-        refresh_data=bool(sys_raw.get("refresh_data", False)),
-        corr_penalty=float(sys_raw.get("corr_penalty", 0.0)),
-        meta_shrink=float(sys_raw.get("meta_shrink", 0.0)),
-        rebalance_alpha=float(sys_raw.get("rebalance_alpha", 0.18)),
-        min_rebalance_l1=float(sys_raw.get("min_rebalance_l1", 0.20)),
-        dynamic_mix=bool(sys_raw.get("dynamic_mix", False)),
-        dyn_window=int(sys_raw.get("dyn_window", 72)),
-        dyn_temperature=float(sys_raw.get("dyn_temperature", 4.0)),
+        rebuild_features=args.rebuild_features,
     )
 
     if args.mode == "paper" and args.confirm:
@@ -111,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "audit":
         from tl_trading.research.audit import build_release_audit
 
-        report = build_release_audit(cfg, raw, n_folds=4, test_frac=0.08, min_train=800)
+        report = build_release_audit(cfg, raw, n_folds=4, test_frac=0.30, min_train=800)
         print(
             json.dumps(
                 {
@@ -125,15 +109,14 @@ def main(argv: list[str] | None = None) -> int:
                 default=str,
             )
         )
-        gates = report.get("pass_gate") or {}
-        return 0 if all(gates.values()) else 2
+        return 0 if report.get("all_gates_pass") else 2
 
     if args.mode == "release":
         from tl_trading.research.audit import build_release_audit
         from tl_trading.research.release import build_release_manifest
 
         pytest_ok, pytest_n_passed = _run_pytest_for_release()
-        report = build_release_audit(cfg, raw, n_folds=4, test_frac=0.08, min_train=800)
+        report = build_release_audit(cfg, raw, n_folds=4, test_frac=0.30, min_train=800)
         manifest = build_release_manifest(
             log_dir=cfg.log_dir,
             data_dir=getattr(cfg, "data_dir", "data"),

@@ -53,9 +53,51 @@ def test_coverage_requires_real_three_year_timestamp_span():
     assert coverage.valid
 
 
+def test_coverage_accepts_nonzero_terminal_return_after_dropped_stub():
+    timestamps = np.array(
+        ["2024-01-01T00:00:00Z", "2025-07-01T00:00:00Z", "2027-01-01T00:00:00Z"]
+    )
+    panel = {
+        "features": np.ones((3, 2, 1)),
+        "returns": np.array([[0.01, -0.01], [0.02, 0.0], [0.03, -0.02]]),
+        "timestamps": timestamps,
+    }
+    coverage = validate_panel_coverage(panel, required_days=1095, timeframe="1D")
+    assert coverage.valid
+    assert coverage.has_terminal_return
+
+
+def test_coverage_required_days_is_independent_of_gap_count_below_cap():
+    ts = np.datetime64("2021-01-01") + np.arange(1826).astype("timedelta64[D]")
+    # punch a 3-hour hole on a 1H series would need hourly stamps; 1D ignores gap rule
+    panel = {
+        "features": np.ones((1826, 2, 1)),
+        "returns": np.zeros((1826, 2)),
+        "timestamps": ts,
+    }
+    coverage = validate_panel_coverage(panel, required_days=1825, timeframe="1D")
+    assert coverage.sufficient_horizon
+    assert coverage.valid
+
+
 def test_coverage_rejects_short_or_missing_timestamp_panel():
     panel = {"features": np.ones((3, 2, 1)), "returns": np.zeros((3, 2))}
     coverage = validate_panel_coverage(panel, required_days=1095)
     assert not coverage.valid
     assert not coverage.sufficient_horizon
     assert any("timestamps" in reason or "horizon" in reason for reason in coverage.reasons)
+
+
+def test_coverage_allows_few_1h_gaps():
+    a = np.datetime64("2024-01-01") + np.arange(100).astype("timedelta64[h]")
+    b = np.datetime64("2024-01-01") + np.arange(103, 200).astype("timedelta64[h]")
+    ts = np.concatenate([a, b])
+    n = int(ts.size)
+    panel = {
+        "features": np.ones((n, 2, 1)),
+        "returns": np.zeros((n, 2)),
+        "timestamps": ts,
+    }
+    coverage = validate_panel_coverage(panel, required_days=1, timeframe="1H")
+    assert coverage.gaps_over_two_bars >= 1
+    assert coverage.valid

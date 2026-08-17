@@ -11,8 +11,6 @@ symbols:
     ccxt_symbol: XRP/USDT:USDT
   - okx_id: DOGE-USDT-SWAP
     ccxt_symbol: DOGE/USDT:USDT
-  - okx_id: BNB-USDT-SWAP
-    ccxt_symbol: BNB/USDT:USDT
   - okx_id: ADA-USDT-SWAP
     ccxt_symbol: ADA/USDT:USDT
   - okx_id: AVAX-USDT-SWAP

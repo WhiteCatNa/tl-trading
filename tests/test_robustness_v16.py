@@ -29,7 +29,15 @@ def test_sharpe_sortino_nan_safe():
     ) or np.isfinite(sortino(np.array([0.01, np.nan, -0.02]), 365 * 24))
 
 
-def test_compute_metrics_nan_equity_path():
+def test_sharpe_supports_risk_free_rate():
+    raw = sharpe(np.array([0.001, 0.002, 0.0005]), 252, risk_free_rate=0.03)
+    assert raw > 0.0
+
+
+def test_kelly_is_capped():
+    rm = RiskManager(kelly_cap_pct=2.0)
+    assert rm.kelly_fraction(0.9, 2.0) <= 2.0
+
     m = compute_metrics(
         equity=np.array([10_000.0, np.nan, 10_100.0]),
         step_returns=np.array([0.01, np.nan, 0.0]),

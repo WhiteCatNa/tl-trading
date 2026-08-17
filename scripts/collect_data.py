@@ -21,15 +21,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Collect OKX perpetual OHLCV data")
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--lookback-days", type=int, default=None)
+    parser.add_argument("--five-years", action="store_true", help="collect the minimum five-year audit horizon")
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="refetch from lookback start; ignore existing parquet (slow)",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
     if args.lookback_days is not None:
         cfg.lookback_days = args.lookback_days
+    if args.five_years:
+        cfg.lookback_days = max(cfg.lookback_days, 1825)
     setup_logging(log_dir=cfg.log_dir)
 
     client = OkxClient(demo=True)
-    paths = collect_universe(cfg, client=client)
+    paths = collect_universe(cfg, client=client, full_refresh=bool(args.full))
     print(f"Collected {len(paths)} symbols:")
     for k, v in paths.items():
         print(f"  {k}: {v}")

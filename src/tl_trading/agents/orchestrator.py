@@ -19,6 +19,7 @@ from tl_trading.agents.quality_agent import QualityFactorAgent
 from tl_trading.agents.regime_agent import RegimeAgent
 from tl_trading.agents.risk_agent import RiskAgent
 from tl_trading.agents.signals import FundingAgent, MeanReversionAgent, MomentumAgent, RLAgent
+from tl_trading.agents.volatility_agent import VolatilityAgent
 from tl_trading.backtest.engine import portfolio_transition, run_backtest_weights
 from tl_trading.backtest.metrics import compute_metrics
 from tl_trading.config import AppConfig
@@ -29,14 +30,16 @@ from tl_trading.research.journal import DecisionJournal
 
 @dataclass
 class SystemConfig:
-    """Defaults match configs/agents.yaml best OOS book (fee5/slip2).
+    """Defaults match the cost-aware book (α=0.18 · gate=0.20).
 
-    ir_mom_24 pure momentum · α=0.18 · gate=0.20 · RL/MR/quality off.
+    YAML is the source of truth for which signal agents are on. All CLI/API
+    entry points must build this via ``system_from_yaml`` so flags cannot drift.
     """
 
     enable_momentum: bool = True
     enable_mean_reversion: bool = False
     enable_funding: bool = False
+    enable_volatility: bool = False
     enable_quality: bool = False
     enable_rl: bool = False
     enable_regime: bool = True
@@ -54,6 +57,82 @@ class SystemConfig:
     dynamic_mix: bool = False
     dyn_window: int = 72
     dyn_temperature: float = 4.0
+
+    def declared_signal_names(self) -> list[str]:
+        mapping = (
+            ("momentum", self.enable_momentum),
+            ("mean_reversion", self.enable_mean_reversion),
+            ("funding", self.enable_funding),
+            ("volatility", self.enable_volatility),
+            ("quality", self.enable_quality),
+            ("rl", self.enable_rl),
+        )
+        return [name for name, on in mapping if on]
+
+
+def _system_section(raw: dict[str, Any] | None) -> dict[str, Any]:
+    raw = raw or {}
+    if "system" in raw:
+        return dict(raw.get("system") or {})
+    return dict(raw)
+
+
+def system_from_yaml(
+    raw: dict[str, Any] | None = None,
+    *,
+    no_rl: bool = False,
+    no_adaptive: bool = False,
+    model_path: str | None = None,
+    rebuild_features: bool | None = None,
+    refresh_data: bool | None = None,
+    require_model_for_rl: bool = False,
+) -> SystemConfig:
+    """Parse agents.yaml (or a system dict) into SystemConfig.
+
+    ``raw`` may be the full file ``{system, risk, ...}`` or the ``system`` block.
+    """
+    sys_raw = _system_section(raw)
+    enable_rl = bool(sys_raw.get("enable_rl", False)) and not no_rl
+    path = model_path if model_path is not None else sys_raw.get("model_path")
+    if require_model_for_rl and not path:
+        enable_rl = False
+    rebuild = bool(sys_raw.get("rebuild_features", False))
+    if rebuild_features:
+        rebuild = True
+    refresh = bool(sys_raw.get("refresh_data", False))
+    if refresh_data:
+        refresh = True
+    vol_target = sys_raw.get("vol_target")
+    if vol_target is not None:
+        try:
+            vol_target = float(vol_target)
+        except (TypeError, ValueError):
+            vol_target = None
+    prior = sys_raw.get("agent_prior")
+    if prior is not None:
+        prior = {str(k): float(v) for k, v in dict(prior).items()}
+    return SystemConfig(
+        enable_momentum=bool(sys_raw.get("enable_momentum", True)),
+        enable_mean_reversion=bool(sys_raw.get("enable_mean_reversion", False)),
+        enable_funding=bool(sys_raw.get("enable_funding", False)),
+        enable_volatility=bool(sys_raw.get("enable_volatility", False)),
+        enable_quality=bool(sys_raw.get("enable_quality", False)),
+        enable_rl=enable_rl,
+        enable_regime=bool(sys_raw.get("enable_regime", True)),
+        adaptive_meta=bool(sys_raw.get("adaptive_meta", True)) and not no_adaptive,
+        agent_prior=prior,
+        vol_target=vol_target,
+        model_path=str(path) if path else None,
+        rebuild_features=rebuild,
+        refresh_data=refresh,
+        corr_penalty=float(sys_raw.get("corr_penalty", 0.0) or 0.0),
+        meta_shrink=float(sys_raw.get("meta_shrink", 0.0) or 0.0),
+        rebalance_alpha=float(sys_raw.get("rebalance_alpha", 0.18) or 0.18),
+        min_rebalance_l1=float(sys_raw.get("min_rebalance_l1", 0.20) or 0.20),
+        dynamic_mix=bool(sys_raw.get("dynamic_mix", False)),
+        dyn_window=int(sys_raw.get("dyn_window", 72) or 72),
+        dyn_temperature=float(sys_raw.get("dyn_temperature", 4.0) or 4.0),
+    )
 
 
 class MultiAgentSystem:
@@ -88,6 +167,8 @@ class MultiAgentSystem:
             self.signal_agents["mean_reversion"] = MeanReversionAgent(cfg, bus=self.bus)
         if self.system.enable_funding:
             self.signal_agents["funding"] = FundingAgent(cfg, bus=self.bus)
+        if self.system.enable_volatility:
+            self.signal_agents["volatility"] = VolatilityAgent(cfg, bus=self.bus)
         if getattr(self.system, "enable_quality", False):
             self.signal_agents["quality"] = QualityFactorAgent(cfg, bus=self.bus)
         if self.system.enable_rl:

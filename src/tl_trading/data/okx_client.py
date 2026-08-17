@@ -130,7 +130,7 @@ class OkxClient:
         timeframe: str = "1H",
         since_ms: int | None = None,
         until_ms: int | None = None,
-        max_bars: int = 20_000,
+        max_bars: int = 50_000,
         sleep_s: float = 0.15,
     ) -> pd.DataFrame:
         """Paginate OKX history-candles going backward from until_ms (or now)."""
@@ -220,7 +220,7 @@ class OkxClient:
         timeframe: str,
         since_ms: int,
         until_ms: int | None = None,
-        max_bars: int = 30_000,
+        max_bars: int = 50_000,
         retries: int = 3,
     ) -> pd.DataFrame:
         """Forward-paginate OHLCV via ccxt with simple retries."""
@@ -280,7 +280,7 @@ class OkxClient:
         timeframe: str,
         since_ms: int,
         until_ms: int | None = None,
-        max_bars: int = 30_000,
+        max_bars: int = 50_000,
         min_bars_hint: int = 500,
         prefer_ccxt: bool = True,
     ) -> pd.DataFrame:

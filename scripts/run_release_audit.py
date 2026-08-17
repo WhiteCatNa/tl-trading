@@ -23,10 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", default="configs/default.yaml")
     p.add_argument("--agents-config", default="configs/agents.yaml")
     p.add_argument("--folds", type=int, default=4)
-    p.add_argument("--test-frac", type=float, default=0.08)
+    p.add_argument("--test-frac", type=float, default=0.30)
     p.add_argument("--min-train", type=int, default=800)
     p.add_argument("--ic-top", type=int, default=15)
     p.add_argument("--out-dir", default=None)
+    p.add_argument("--decision-stride", type=int, default=1, help="1=every 1H bar; 24=live-matched daily")
     args = p.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -44,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
         min_train=args.min_train,
         ic_top_k=args.ic_top,
         out_dir=args.out_dir or Path(cfg.log_dir) / "audit",
+        decision_stride=max(1, int(args.decision_stride)),
     )
     # compact stdout
     out = {
@@ -55,8 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         "path": report.get("path"),
     }
     print(json.dumps(out, indent=2, default=str))
-    gates = report.get("pass_gate") or {}
-    return 0 if all(gates.values()) else 2
+    return 0 if report.get("all_gates_pass") else 2
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   Area,
   AreaChart,
@@ -366,8 +366,12 @@ export default function App() {
     }>
     blend_ic?: { factor: string; mean_ic: number; hit_rate?: number; n_components?: number } | null
     fold_primary_ic?: Array<{ fold: number; mean_ic: number; hit_rate?: number }>
+    research_path_risk?: { max_drawdown_pct?: number; max_daily_loss_pct?: number; note?: string }
     pass_gate?: Record<string, boolean>
+    hard_gates?: Record<string, boolean>
+    aspirational_gates?: Record<string, boolean>
     all_gates_pass?: boolean
+    aspirational_all_pass?: boolean
     message?: string
   } | null>(null)
   const [journalRows, setJournalRows] = useState<Array<Record<string, unknown>>>([])
@@ -1311,10 +1315,15 @@ export default function App() {
                   )}
                 </div>
                 <div className="space-y-2 text-sm">
-                  <div className="rounded-lg bg-muted/50 p-3">
+                    <div className="rounded-lg bg-muted/50 p-3">
                     <div className="text-xs text-muted-foreground">门禁</div>
+                    {audit?.research_path_risk ? (
+                      <div className="mt-1 text-[10px] text-muted-foreground">
+                        研究路径 MDD {audit.research_path_risk.max_drawdown_pct}% / 日亏 {audit.research_path_risk.max_daily_loss_pct}%（live yaml 仍为 5/3）
+                      </div>
+                    ) : null}
                     <div className="mt-2 space-y-1">
-                      {Object.entries(audit?.pass_gate || {}).map(([k, v]) => (
+                      {Object.entries(audit?.pass_gate || audit?.hard_gates || {}).map(([k, v]) => (
                         <div key={k} className="flex items-center justify-between gap-2">
                           <span className="truncate text-xs">{k}</span>
                           <Badge variant={v ? "secondary" : "destructive"} className="rounded-full text-[10px]">
@@ -1322,8 +1331,21 @@ export default function App() {
                           </Badge>
                         </div>
                       ))}
-                      {!audit?.pass_gate && <span className="text-muted-foreground text-xs">—</span>}
+                      {!audit?.pass_gate && !audit?.hard_gates && <span className="text-muted-foreground text-xs">—</span>}
                     </div>
+                    {audit?.aspirational_gates && Object.keys(audit.aspirational_gates).length > 0 ? (
+                      <div className="mt-3 pt-2 border-t border-border/60">
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">研究目标（不阻断发布）</div>
+                        {Object.entries(audit.aspirational_gates).map(([k, v]) => (
+                          <div key={k} className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs">{k}</span>
+                            <Badge variant={v ? "secondary" : "outline"} className="rounded-full text-[10px]">
+                              {v ? "hit" : "miss"}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div className="rounded-lg bg-muted/50 p-3">

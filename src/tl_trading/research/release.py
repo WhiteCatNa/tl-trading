@@ -56,7 +56,11 @@ def load_audit_snapshot(log_dir: str | Path = "logs") -> dict[str, Any] | None:
         "timing_contract": full.get("timing_contract"),
         "risk_profile": full.get("risk_profile") or {},
         "pass_gate": full.get("pass_gate") or {},
+        "hard_gates": full.get("hard_gates") or full.get("pass_gate") or {},
+        "aspirational_gates": full.get("aspirational_gates") or {},
+        "stress": full.get("stress") or {},
         "all_gates_pass": bool(full.get("all_gates_pass")),
+        "aspirational_all_pass": bool(full.get("aspirational_all_pass")),
         "path": str(p),
     }
 

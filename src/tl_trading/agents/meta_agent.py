@@ -19,7 +19,7 @@ from tl_trading.utils.math import (
 )
 
 # Agents whose mix is driven hard by recent PnL (user request)
-_DYNAMIC_AGENTS = ("momentum", "quality", "mean_reversion")
+_DYNAMIC_AGENTS = ("momentum", "quality", "mean_reversion", "volatility")
 
 
 class MetaAgent(BaseAgent):
@@ -59,6 +59,7 @@ class MetaAgent(BaseAgent):
             "momentum": 1.0,
             "quality": 0.0,
             "mean_reversion": 0.0,
+            "volatility": 0.0,
             "rl": 0.0,
             "funding": 0.0,
         }
@@ -74,6 +75,7 @@ class MetaAgent(BaseAgent):
         self.dyn_temperature = float(dyn_temperature)
         self.dyn_floor = float(dyn_floor)
         self.dyn_ceil = float(dyn_ceil)
+        self.max_agent_weight = 0.40
 
         self._perf_ewma: dict[str, float] = {k: 0.0 for k in self.prior}
         self._alpha = 1.0 - np.exp(-np.log(2) / max(ewma_halflife, 1.0))
@@ -187,44 +189,50 @@ class MetaAgent(BaseAgent):
         }
         return scales
 
+    def _cap_agent_weights(self, weights: dict[str, float]) -> dict[str, float]:
+        if not weights:
+            return {}
+        weights = {k: max(float(v), 0.0) for k, v in weights.items()}
+        total = sum(weights.values())
+        if total <= 1e-12:
+            return {}
+        weights = {k: v / total for k, v in weights.items()}
+        if len(weights) < 3:
+            return weights
+        for _ in range(len(weights) + 1):
+            over = [k for k, v in weights.items() if v > self.max_agent_weight]
+            if not over:
+                break
+            excess = sum(weights[k] - self.max_agent_weight for k in over)
+            for k in over:
+                weights[k] = self.max_agent_weight
+            under = [k for k, v in weights.items() if v < self.max_agent_weight - 1e-12]
+            base = sum(weights[k] for k in under)
+            if not under or base <= 1e-12:
+                break
+            for k in under:
+                weights[k] += excess * weights[k] / base
+        return weights
+
     def _blend_weights(self, signals: dict[str, SignalPacket]) -> dict[str, float]:
         dyn_scales = self._dynamic_prior_scales()
         raw: dict[str, float] = {}
         wmat: dict[str, np.ndarray] = {}
         for name, pkt in signals.items():
-            if not np.any(np.abs(pkt.weights) > 1e-12) and pkt.confidence <= 0:
-                continue
-            # Base prior must stay >0. Floor on zero prior was leaking mix mass
-            # (min_agent_weight * max(prior, 0.05) → quality still got ~0.2% with prior=0).
             base_prior = float(self.prior.get(name, 0.0))
-            if base_prior <= 1e-12:
+            if base_prior <= 1e-12 or (not np.any(np.abs(pkt.weights) > 1e-12) and pkt.confidence <= 0):
                 continue
-            prior = (
-                base_prior
-                * self.regime_scale.get(name, 1.0)
-                * dyn_scales.get(name, 1.0)
-            )
-            if prior <= 1e-12:
-                continue
+            prior = base_prior * self.regime_scale.get(name, 1.0) * dyn_scales.get(name, 1.0)
             conf = max(float(pkt.confidence), 1e-3)
-            perf = self._perf_ewma.get(name, 0.0)
-            # stronger than before: 80x so recent PnL moves mix faster
-            perf_mult = 1.0 + np.tanh(perf * 80.0)
-            if not self.adaptive:
-                perf_mult = 1.0
-            # Floor only scales with positive prior — never invent weight for disabled agents
+            perf_mult = 1.0 + np.tanh(self._perf_ewma.get(name, 0.0) * 80.0) if self.adaptive else 1.0
             raw[name] = max(prior * conf * perf_mult, self.min_agent_weight * base_prior)
-            ww = np.asarray(pkt.weights, dtype=np.float64).reshape(-1)
-            wmat[name] = np.where(np.isfinite(ww), ww, 0.0)
-
-        if self.corr_penalty > 0 and len(wmat) >= 2:
-            return diversity_adjusted_weights(raw, wmat, corr_penalty=self.corr_penalty)
-
-        total = sum(raw.values())
-        if total <= 1e-12:
-            # Do NOT invent equal mix over disabled/zero-prior agents
+            wmat[name] = np.where(np.isfinite(pkt.weights), pkt.weights, 0.0)
+        if not raw:
             return {}
-        return {k: v / total for k, v in raw.items()}
+        if self.corr_penalty > 0 and len(wmat) >= 2:
+            raw = diversity_adjusted_weights(raw, wmat, corr_penalty=self.corr_penalty)
+        total = sum(raw.values())
+        return self._cap_agent_weights({k: v / total for k, v in raw.items()}) if total > 1e-12 else {}
 
     def combine(self, signals: dict[str, SignalPacket], target_gross: float | None = None) -> PortfolioDecision:
         if not signals:

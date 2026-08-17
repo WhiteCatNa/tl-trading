@@ -52,35 +52,20 @@ def main() -> int:
     print("model", model)
 
     # multi-agent backtest
-    from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+    from tl_trading.agents.orchestrator import MultiAgentSystem, system_from_yaml
 
-    # Align with agents.yaml best book; only attach RL if train produced a model
     agents_yaml = ROOT / "configs" / "agents.yaml"
     risk_cfg: dict = {}
-    sys_raw: dict = {}
+    raw: dict = {}
     if agents_yaml.exists():
         import yaml
 
         raw = yaml.safe_load(agents_yaml.read_text(encoding="utf-8")) or {}
         risk_cfg = raw.get("risk") or {}
-        sys_raw = raw.get("system") or {}
-    sys_cfg = SystemConfig(
-        enable_momentum=bool(sys_raw.get("enable_momentum", True)),
-        enable_mean_reversion=bool(sys_raw.get("enable_mean_reversion", False)),
-        enable_funding=bool(sys_raw.get("enable_funding", False)),
-        enable_quality=bool(sys_raw.get("enable_quality", False)),
-        enable_rl=bool(sys_raw.get("enable_rl", False)) and bool(model),
-        enable_regime=bool(sys_raw.get("enable_regime", True)),
-        adaptive_meta=bool(sys_raw.get("adaptive_meta", True)),
-        agent_prior=sys_raw.get("agent_prior"),
+    sys_cfg = system_from_yaml(
+        raw,
         model_path=str(model) if model else None,
-        corr_penalty=float(sys_raw.get("corr_penalty", 0.0)),
-        meta_shrink=float(sys_raw.get("meta_shrink", 0.0)),
-        rebalance_alpha=float(sys_raw.get("rebalance_alpha", 0.18)),
-        min_rebalance_l1=float(sys_raw.get("min_rebalance_l1", 0.20)),
-        dynamic_mix=bool(sys_raw.get("dynamic_mix", False)),
-        dyn_window=int(sys_raw.get("dyn_window", 72)),
-        dyn_temperature=float(sys_raw.get("dyn_temperature", 4.0)),
+        require_model_for_rl=True,
     )
     mas = MultiAgentSystem(cfg, system=sys_cfg, dry_run=True, risk_cfg=risk_cfg)
     result = mas.run_backtest(split="test")

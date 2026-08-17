@@ -68,6 +68,7 @@ class RegimeAgent(BaseAgent):
             scales = {
                 "momentum": 0.7,
                 "mean_reversion": 0.9,
+                "volatility": 1.30,
                 "quality": 1.35,
                 "funding": 0.5,
                 "rl": 0.85,
@@ -77,6 +78,7 @@ class RegimeAgent(BaseAgent):
             scales = {
                 "momentum": 1.35,
                 "mean_reversion": 0.65,
+                "volatility": 0.80,
                 "quality": 1.0,
                 "funding": 0.7,
                 "rl": 1.15,
@@ -86,6 +88,7 @@ class RegimeAgent(BaseAgent):
             scales = {
                 "momentum": 0.75,
                 "mean_reversion": 1.35,
+                "volatility": 1.05,
                 "quality": 1.1,
                 "funding": 0.8,
                 "rl": 0.95,

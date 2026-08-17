@@ -19,6 +19,7 @@ class AgentRole(str, Enum):
     MOMENTUM = "momentum"
     MEAN_REVERSION = "mean_reversion"
     FUNDING = "funding"
+    VOLATILITY = "volatility"
     QUALITY = "quality"
     RL = "rl"
     META = "meta"

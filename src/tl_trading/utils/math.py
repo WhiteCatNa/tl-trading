@@ -195,13 +195,13 @@ def bars_per_calendar_day(timeframe: str) -> int:
 def annualize_factor(timeframe: str) -> float:
     tf = timeframe.upper()
     mapping = {
-        "1M": 365 * 24 * 60,
-        "5M": 365 * 24 * 12,
-        "15M": 365 * 24 * 4,
-        "30M": 365 * 24 * 2,
-        "1H": 365 * 24,
-        "2H": 365 * 12,
-        "4H": 365 * 6,
-        "1D": 365,
+        "1M": 252 * 24 * 60,
+        "5M": 252 * 24 * 12,
+        "15M": 252 * 24 * 4,
+        "30M": 252 * 24 * 2,
+        "1H": 252 * 24,
+        "2H": 252 * 12,
+        "4H": 252 * 6,
+        "1D": 252,
     }
-    return float(mapping.get(tf, 365 * 24))
+    return float(mapping.get(tf, 252 * 24))

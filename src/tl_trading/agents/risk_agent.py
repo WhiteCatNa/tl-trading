@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,10 +29,14 @@ class RiskAgent(BaseAgent):
             max_weight=cfg.paper.max_weight,
             max_daily_loss_pct=cfg.paper.max_daily_loss_pct,
             max_net=0.05,
+            max_drawdown_pct=5.0,
+            var_limit_pct=3.0,
+            kelly_cap_pct=2.0,
         )
         self.state = RiskState(
             day_start_equity=cfg.backtest.initial_equity,
             equity=cfg.backtest.initial_equity,
+            peak_equity=cfg.backtest.initial_equity,
         )
         self.vol_target: float | None = None
         self._ret_buf: list[float] = []
@@ -50,10 +55,12 @@ class RiskAgent(BaseAgent):
         self._calendar_day: str | None = None
         # True once live broker equity has established day_start (avoids 10k cfg vs 5k demo false kill)
         self._broker_equity_seeded: bool = False
+        self.var_window = 480  # ~20 calendar days of 1H bars
+        self._var_scale = 1.0
 
     def setup(self, context: dict[str, Any]) -> None:
         eq = float(context.get("initial_equity", self.cfg.backtest.initial_equity))
-        self.state = RiskState(day_start_equity=eq, equity=eq)
+        self.state = RiskState(day_start_equity=eq, equity=eq, peak_equity=eq)
         self.vol_target = context.get("vol_target")
 
         risk_cfg = context.get("risk_cfg") or {}
@@ -64,6 +71,9 @@ class RiskAgent(BaseAgent):
                 risk_cfg.get("max_daily_loss_pct", self.cfg.paper.max_daily_loss_pct)
             ),
             max_net=float(risk_cfg.get("max_net", 0.05)),
+            max_drawdown_pct=float(risk_cfg.get("max_drawdown_pct", 5.0)),
+            var_limit_pct=float(risk_cfg.get("var_limit_pct", 3.0)),
+            kelly_cap_pct=float(risk_cfg.get("kelly_cap_pct", 2.0)),
         )
         self.corr_compress = bool(risk_cfg.get("corr_compress", context.get("corr_compress", True)))
         self.corr_thresh = float(risk_cfg.get("corr_thresh", context.get("corr_thresh", 0.70)))
@@ -83,6 +93,8 @@ class RiskAgent(BaseAgent):
             max_name_notional=float(risk_cfg.get("max_name_notional", 0.0)),
             leverage=float(risk_cfg.get("leverage", 1.0)),
         )
+        self.var_window = int(risk_cfg.get("var_window", 480) or 480)
+        self._var_scale = 1.0
 
         panel = context.get("panel")
         self._returns = (
@@ -116,7 +128,8 @@ class RiskAgent(BaseAgent):
     def mark_new_day(self, equity: float) -> None:
         self.state.day_start_equity = float(equity)
         self.state.equity = float(equity)
-        self._bars_in_day = 0
+        self.state.peak_equity = float(equity)
+        self.state.max_drawdown_pct = 0.0
         self._calendar_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def sync_equity(self, equity: float) -> None:
@@ -228,10 +241,19 @@ class RiskAgent(BaseAgent):
         w = self._enforce_caps(w)
         w = self._cluster_compress(w)
         w = self._enforce_caps(w)
-        scale = self._vol_scale()
-        w = self._enforce_caps(w * scale)
-        # Absolute notional budgets (long/short USDT caps) — used in retrain + live
-        w = apply_position_budget(w, equity=float(self.state.equity), budget=self.budget)
+        scale = self._vol_scale() * float(self._var_scale)
+        budget = self.budget
+        if scale < 1.0 - 1e-12:
+            # Position budget fills up to max_gross; shrink the cap or scale is a no-op.
+            s = float(scale)
+            budget = replace(
+                self.budget,
+                max_gross=float(self.budget.max_gross) * s,
+                max_gross_notional=float(self.budget.max_gross_notional) * s,
+                max_side_notional=float(self.budget.max_side_notional) * s,
+                max_name_notional=float(self.budget.max_name_notional) * s,
+            )
+        w = apply_position_budget(w, equity=float(self.state.equity), budget=budget)
         self._last_notionals = weights_to_side_notionals(
             w, equity=float(self.state.equity), leverage=self.budget.leverage
         )
@@ -288,12 +310,41 @@ class RiskAgent(BaseAgent):
                 self.state.equity = float(self.cfg.backtest.initial_equity)
         self._ret_buf.append(r)
         self.state.equity *= 1.0 + r
+        if self.state.equity > self.state.peak_equity:
+            self.state.peak_equity = self.state.equity
+        if self.state.peak_equity > 0:
+            self.state.max_drawdown_pct = max(
+                self.state.max_drawdown_pct,
+                (self.state.peak_equity - self.state.equity) / self.state.peak_equity * 100.0,
+            )
         if not np.isfinite(self.state.equity) or self.state.equity <= 0:
             self.state.equity = max(float(self.state.day_start_equity or 0.0), 1e-6)
         self._bars_in_day += 1
         if self._bars_in_day >= self.bars_per_day:
             self.state.day_start_equity = self.state.equity
             self._bars_in_day = 0
+        path_reasons = self.rm.check_path_risk(self.state, np.asarray(self._ret_buf, dtype=np.float64))
+        if self.state.max_drawdown_pct >= self.rm.max_drawdown_pct and not any("drawdown" in x for x in path_reasons):
+            path_reasons.append(
+                f"portfolio drawdown {self.state.max_drawdown_pct:.2f}% >= {self.rm.max_drawdown_pct}%"
+            )
+        self._var_scale = self.rm.var_scale(
+            np.asarray(self._ret_buf, dtype=np.float64), self.var_window
+        )
+        if path_reasons and not self.state.killed:
+            self.state.killed = True
+            self.state.reasons.extend(path_reasons)
+            logger.error("[RiskAgent] hard path risk: {}", path_reasons)
+            self.publish("risk.kill", {"reasons": path_reasons, "equity": self.state.equity})
+        elif self._var_scale < 1.0 - 1e-12:
+            var_pct = self.rm.rolling_var_pct(
+                np.asarray(self._ret_buf, dtype=np.float64), self.var_window
+            )
+            logger.warning(
+                "[RiskAgent] rolling VaR {}% → scale={:.2f} (not a kill)",
+                None if var_pct is None else round(var_pct, 2),
+                self._var_scale,
+            )
         loss_reasons = self.rm.check_daily_loss(self.state)
         if loss_reasons and not self.state.killed:
             self.state.killed = True

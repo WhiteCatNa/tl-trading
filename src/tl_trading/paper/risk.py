@@ -12,6 +12,8 @@ class RiskState:
     day_start_equity: float
     equity: float
     consecutive_errors: int = 0
+    peak_equity: float = 0.0
+    max_drawdown_pct: float = 0.0
     killed: bool = False
     reasons: list[str] = field(default_factory=list)
 
@@ -24,12 +26,66 @@ class RiskManager:
         max_daily_loss_pct: float = 3.0,
         max_net: float = 0.05,
         max_errors: int = 5,
+        max_drawdown_pct: float = 5.0,
+        var_limit_pct: float = 3.0,
+        kelly_cap_pct: float = 2.0,
     ) -> None:
         self.max_gross = max_gross
         self.max_weight = max_weight
         self.max_daily_loss_pct = max_daily_loss_pct
         self.max_net = max_net
         self.max_errors = max_errors
+        self.max_drawdown_pct = float(max_drawdown_pct)
+        self.var_limit_pct = float(var_limit_pct)
+        self.kelly_cap_pct = float(kelly_cap_pct)
+
+    @staticmethod
+    def kelly_fraction(win_rate: float, payoff_ratio: float, cap_pct: float = 2.0) -> float:
+        """Half-Kelly capped as a percentage of equity per trade."""
+        p = float(win_rate)
+        b = float(payoff_ratio)
+        if not np.isfinite(p) or not np.isfinite(b) or b <= 0:
+            return 0.0
+        raw = max(0.0, (p * b - (1.0 - p)) / b) * 0.5
+        return float(min(raw * 100.0, max(float(cap_pct), 0.0)))
+
+    def check_path_risk(self, state: RiskState, returns: np.ndarray) -> list[str]:
+        """Drawdown kill reasons from the realized path (VaR is not a kill)."""
+        eq0 = float(state.day_start_equity)
+        r = np.asarray(returns, dtype=np.float64).reshape(-1)
+        r = r[np.isfinite(r)]
+        if r.size == 0 or not np.isfinite(eq0) or eq0 <= 0:
+            return []
+        path = eq0 * np.cumprod(1.0 + r)
+        path = np.concatenate(([eq0], path))
+        peak = np.maximum.accumulate(path)
+        mdd = float(np.max((peak - path) / np.maximum(peak, 1e-12)) * 100.0)
+        reasons: list[str] = []
+        if mdd >= self.max_drawdown_pct:
+            reasons.append(f"portfolio drawdown {mdd:.2f}% >= {self.max_drawdown_pct}%")
+        return reasons
+
+    def rolling_var_pct(self, returns: np.ndarray, window: int) -> float | None:
+        """95% hourly loss VaR in percent on a rolling window; None if too short."""
+        r = np.asarray(returns, dtype=np.float64).reshape(-1)
+        r = r[np.isfinite(r)]
+        w = int(window) if window else 0
+        if w > 0:
+            r = r[-w:]
+        if r.size < 20:
+            return None
+        losses = -r
+        var = float(np.percentile(losses, 95) * 100.0)
+        if not np.isfinite(var):
+            return None
+        return var
+
+    def var_scale(self, returns: np.ndarray, window: int) -> float:
+        """Scale in [0.25, 1] when rolling VaR exceeds the limit; else 1."""
+        var = self.rolling_var_pct(returns, window)
+        if var is None or var <= self.var_limit_pct:
+            return 1.0
+        return float(np.clip(self.var_limit_pct / max(var, 1e-12), 0.25, 1.0))
 
     def check_weights(self, weights: np.ndarray) -> list[str]:
         reasons: list[str] = []

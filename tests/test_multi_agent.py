@@ -59,7 +59,28 @@ def test_risk_caps_weights():
     assert out.gross <= cfg.paper.max_gross + 1e-8
 
 
-def test_message_bus():
+def test_meta_three_strategy_cap():
+    cfg = _cfg(6)
+    meta = MetaAgent(
+        cfg,
+        adaptive=False,
+        prior={"momentum": 0.34, "mean_reversion": 0.33, "volatility": 0.33},
+        corr_penalty=0.5,
+        rebalance_alpha=1.0,
+        min_rebalance_l1=0.0,
+    )
+    meta.setup({})
+    n = 6
+    packets = {
+        "momentum": SignalPacket("momentum", np.arange(n, dtype=float), project_market_neutral(np.arange(n, dtype=float)), 1.0),
+        "mean_reversion": SignalPacket("mean_reversion", -np.arange(n, dtype=float), project_market_neutral(-np.arange(n, dtype=float)), 1.0),
+        "volatility": SignalPacket("volatility", np.roll(np.arange(n, dtype=float), 2), project_market_neutral(np.roll(np.arange(n, dtype=float), 2)), 1.0),
+    }
+    decision = meta.combine(packets)
+    assert set(decision.agent_weights) == set(packets)
+    assert max(decision.agent_weights.values()) <= 0.40 + 1e-9
+    assert abs(sum(decision.agent_weights.values()) - 1.0) < 1e-9
+
     bus = MessageBus()
     seen = []
     bus.subscribe("test.topic", lambda m: seen.append(m.payload))

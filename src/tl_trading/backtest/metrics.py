@@ -20,12 +20,19 @@ def max_drawdown(equity: np.ndarray) -> float:
     return float(dd.max()) if dd.size else 0.0
 
 
-def sharpe(returns: np.ndarray, periods_per_year: float) -> float:
+def sharpe(
+    returns: np.ndarray,
+    periods_per_year: float,
+    risk_free_rate: float = 0.0,
+) -> float:
     r = np.asarray(returns, dtype=np.float64).reshape(-1)
     r = r[np.isfinite(r)]
     if r.size < 2:
         return 0.0
-    mu, sd = float(r.mean()), float(r.std(ddof=1))
+    ppy = float(periods_per_year) if np.isfinite(float(periods_per_year)) and periods_per_year > 0 else 1.0
+    rf_step = float(risk_free_rate) / ppy
+    excess = r - rf_step
+    mu, sd = float(excess.mean()), float(excess.std(ddof=1))
     if not np.isfinite(mu) or not np.isfinite(sd) or sd < 1e-12:
         return 0.0
     ppy = float(periods_per_year) if np.isfinite(float(periods_per_year)) and periods_per_year > 0 else 1.0
@@ -56,6 +63,7 @@ def compute_metrics(
     timeframe: str = "1H",
 ) -> dict:
     ppy = annualize_factor(timeframe)
+    risk_free_rate = 0.03
     eq = np.asarray(equity, dtype=np.float64).reshape(-1)
     eq_f = eq[np.isfinite(eq)]
     if eq_f.size > 1 and eq_f[0] != 0:
@@ -67,7 +75,7 @@ def compute_metrics(
         total_return = 0.0
         final_equity = float(eq_f[-1]) if eq_f.size else 0.0
     mdd = max_drawdown(eq)
-    sh = sharpe(step_returns, ppy)
+    sh = sharpe(step_returns, ppy, risk_free_rate=risk_free_rate)
     so = sortino(step_returns, ppy)
     calmar = float(total_return / mdd) if mdd > 1e-12 and np.isfinite(total_return) else 0.0
     if not np.isfinite(calmar):

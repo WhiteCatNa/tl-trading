@@ -237,6 +237,7 @@ def system_status() -> dict:
             "enable_rl": bool(sys_cfg.get("enable_rl", False)),
             "enable_quality": bool(sys_cfg.get("enable_quality", False)),
             "enable_mean_reversion": bool(sys_cfg.get("enable_mean_reversion", False)),
+            "enable_volatility": bool(sys_cfg.get("enable_volatility", False)),
             "oos_note": "goal_factor_scan: Sharpe~6.5 ret~10% MDD~2.3% under 5+2bps",
         },
         "risk": {
@@ -306,6 +307,8 @@ def _release_snapshot() -> dict[str, Any]:
             "n_folds": s.get("n_folds"),
             "blend_mean_ic": s.get("blend_mean_ic"),
             "pass_gate": full.get("pass_gate"),
+            "hard_gates": full.get("hard_gates") or full.get("pass_gate"),
+            "aspirational_gates": full.get("aspirational_gates"),
             "all_gates_pass": full.get("all_gates_pass"),
             "path": str(p),
         }
@@ -801,7 +804,7 @@ def audit_status() -> dict:
 
 
 @app.post("/api/audit/run")
-def audit_run(folds: int = 4, test_frac: float = 0.08, min_train: int = 800) -> dict:
+def audit_run(folds: int = 4, test_frac: float = 0.30, min_train: int = 800) -> dict:
     """Start offline multi-window audit in a background thread (bind 127.0.0.1 only).
 
     Safety:
@@ -812,8 +815,8 @@ def audit_run(folds: int = 4, test_frac: float = 0.08, min_train: int = 800) -> 
     import yaml
 
     n_folds = max(1, min(int(folds or 4), 4))
-    tf = float(test_frac or 0.08)
-    tf = min(max(tf, 0.04), 0.20)
+    tf = float(test_frac or 0.30)
+    tf = min(max(tf, 0.04), 0.30)
     mt = max(200, int(min_train or 800))
 
     with _AUDIT_LOCK:
@@ -899,7 +902,7 @@ def journal_seed() -> dict:
     """
     import yaml
 
-    from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+    from tl_trading.agents.orchestrator import MultiAgentSystem, system_from_yaml
     from tl_trading.research.journal import DecisionJournal
 
     agents_path = ROOT / "configs" / "agents.yaml"
@@ -907,27 +910,12 @@ def journal_seed() -> dict:
         raw = yaml.safe_load(agents_path.read_text(encoding="utf-8")) or {}
     except Exception:
         raw = {}
-    sys_raw = raw.get("system") or {}
     risk_raw = dict(raw.get("risk") or {})
     for k in ("max_gross_notional", "max_side_notional", "max_name_notional"):
         risk_raw[k] = 0.0
 
     try:
-        system = SystemConfig(
-            enable_momentum=bool(sys_raw.get("enable_momentum", True)),
-            enable_mean_reversion=bool(sys_raw.get("enable_mean_reversion", False)),
-            enable_funding=bool(sys_raw.get("enable_funding", False)),
-            enable_quality=bool(sys_raw.get("enable_quality", False)),
-            enable_rl=False,
-            enable_regime=bool(sys_raw.get("enable_regime", True)),
-            adaptive_meta=bool(sys_raw.get("adaptive_meta", True)),
-            agent_prior=sys_raw.get("agent_prior"),
-            rebalance_alpha=float(sys_raw.get("rebalance_alpha", 0.18)),
-            min_rebalance_l1=float(sys_raw.get("min_rebalance_l1", 0.20)),
-            dynamic_mix=bool(sys_raw.get("dynamic_mix", False)),
-            rebuild_features=False,
-            refresh_data=False,
-        )
+        system = system_from_yaml(raw, no_rl=True)
         mas = MultiAgentSystem(CFG, system=system, dry_run=True, risk_cfg=risk_raw)
         mas.setup(offline_execution=True)
         panel = mas._context.get("panel") or {}

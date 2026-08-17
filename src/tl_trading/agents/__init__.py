@@ -6,7 +6,7 @@ from tl_trading.agents.base import (
     PortfolioDecision,
     SignalPacket,
 )
-from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig, system_from_yaml
 
 __all__ = [
     "AgentMessage",
@@ -17,4 +17,5 @@ __all__ = [
     "SignalPacket",
     "MultiAgentSystem",
     "SystemConfig",
+    "system_from_yaml",
 ]

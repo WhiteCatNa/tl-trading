@@ -19,7 +19,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tl_trading.agents.orchestrator import MultiAgentSystem, SystemConfig
+from tl_trading.agents.orchestrator import MultiAgentSystem, system_from_yaml
 from tl_trading.config import load_config
 from tl_trading.utils.logging import setup_logging
 
@@ -46,29 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     if not agents_path.is_absolute():
         agents_path = ROOT / agents_path
     raw = yaml.safe_load(agents_path.read_text(encoding="utf-8")) if agents_path.exists() else {}
-    sys_raw = (raw or {}).get("system", {})
     risk_raw = (raw or {}).get("risk", {}) or {}
 
-    # Fallbacks = best OOS book (ir_mom_24 pure mom · α0.18 · gate0.20)
-    system = SystemConfig(
-        enable_momentum=bool(sys_raw.get("enable_momentum", True)),
-        enable_mean_reversion=bool(sys_raw.get("enable_mean_reversion", False)),
-        enable_funding=bool(sys_raw.get("enable_funding", False)),
-        enable_quality=bool(sys_raw.get("enable_quality", False)),
-        enable_rl=bool(sys_raw.get("enable_rl", False)) and not args.no_rl,
-        enable_regime=bool(sys_raw.get("enable_regime", True)),
-        adaptive_meta=bool(sys_raw.get("adaptive_meta", True)),
-        agent_prior=sys_raw.get("agent_prior"),
-        vol_target=sys_raw.get("vol_target"),
-        model_path=args.model,
-        corr_penalty=float(sys_raw.get("corr_penalty", 0.0)),
-        meta_shrink=float(sys_raw.get("meta_shrink", 0.0)),
-        rebalance_alpha=float(sys_raw.get("rebalance_alpha", 0.18)),
-        min_rebalance_l1=float(sys_raw.get("min_rebalance_l1", 0.20)),
-        dynamic_mix=bool(sys_raw.get("dynamic_mix", False)),
-        dyn_window=int(sys_raw.get("dyn_window", 72)),
-        dyn_temperature=float(sys_raw.get("dyn_temperature", 4.0)),
-    )
+    system = system_from_yaml(raw, no_rl=args.no_rl, model_path=args.model)
 
     dry_run = not args.confirm
     if args.confirm:

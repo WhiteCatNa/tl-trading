@@ -63,7 +63,16 @@ def test_risk_cfg_overrides_paper_defaults():
     assert out.gross <= 0.5 + 1e-8
 
 
-def test_quality_role_is_quality():
+def test_mdd_hard_kill():
+    cfg = _cfg()
+    risk = RiskAgent(cfg)
+    risk.setup({"initial_equity": 10_000.0, "risk_cfg": {"max_drawdown_pct": 5.0, "max_daily_loss_pct": 100.0}})
+    for ret in [-0.03, -0.03]:
+        risk.on_step_return(ret)
+    assert risk.state.killed
+    assert any("drawdown" in reason for reason in risk.state.reasons)
+
+
     assert QualityFactorAgent(_cfg()).role == AgentRole.QUALITY
 
 

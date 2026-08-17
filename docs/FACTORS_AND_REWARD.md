@@ -1,3 +1,26 @@
+# v2.2 研究读数去熔断 / 门禁修正 / 危机窗回测 / 增量拉数（2026-08-16）
+
+## 正确逻辑
+1. **研究路径 path-kill**：审计与消融用 MDD 15% / 日亏 10%，并清掉 USDT 名义 cap。`configs/agents.yaml` live 仍是 5% / 3%。具名危机窗再关掉 path-kill，测书本身。
+2. **覆盖门禁**：`required_days = 1825`（5×365），**不**跟 `lookback_days=1900` 绑死。OOS 份额允许 `n_folds` 根整数截断（0.29994 算过 30%）。
+3. **面板约定**：pipeline 丢掉无下一根收盘的末 bar 后，末行收益可以非 0。短暂 1H 缺口（≤24 次）记入报告但不否决 `coverage.valid`。
+4. **历史压力**：对全样本时间戳做孤立 `run_window_backtest`（Luna/FTX/2024-08 等），不再切片最近 30% OOS 收益。2020 若不在面板内则 fail-closed。
+5. **拉数**：`collect_data` 默认增量合并已有 parquet（`--full` 才从头拉）。然后 `build_features`。
+
+---
+
+# v2.1 入口自洽 / 门禁分层 / VaR 缩仓（2026-08-16）
+
+## 正确逻辑
+1. **单一 SystemConfig 工厂** `system_from_yaml`：`run_system` / `run_demo_live` / `paper_trade` / `desk_api` / `retrain_pipeline` / audit 共用。`enable_volatility` 不再只在审计路径生效。
+2. **发布 hard_gates**（`all_gates_pass`）：覆盖、换手、IC、Sharpe>0、最差折>-5%、yaml 声明 ≥3 策略时才检查三策略在跑。
+3. **aspirational_gates**（不阻断）：CAGR 24%、每折年化 30%、Sharpe≥2.5、MDD≤5%、期权数据、历史压力窗。无期权数据不得把该项标 True。
+4. **VaR**：滚动窗 95% 小时损失超限 → 缩仓 `[0.25,1]`，**不是**永久 kill。Kill 仍只留给日亏 / MDD / 连续错误。
+5. **审计决策步长**：`run_window_backtest(..., decision_stride=24)` 对齐 live 24h；默认 stride=1 仍是 1H 研究路径。
+6. **消融**：`python scripts/run_ablation.py` 写 `logs/research/ablation.json`（A0–A5 × 1h/24h）。**未跑完消融前不要把 yaml 当新最优书。**
+
+---
+
 # 为什么亏钱？（诊断结论 · 2026-07-21）
 
 ## 根因（已用数据钉死）
