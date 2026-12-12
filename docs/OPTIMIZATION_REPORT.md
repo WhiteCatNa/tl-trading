@@ -136,7 +136,7 @@ make test-fast
 ### 🔥 立即执行（5 分钟）
 
 ```bash
-cd "/Users/jiangzhiwei/Documents/tl trading"
+cd "$(git rev-parse --show-toplevel)"
 
 # 1. 压缩 5MB+ 的旧日志（释放 ~120MB）
 find logs/agents -name "*.jsonl" -size +5M -mtime +2 -exec gzip -9 {} \;
@@ -284,7 +284,7 @@ def export_dashboard_versioned(metrics, equity_curve, ...):
 
 ```bash
 # 每周日凌晨 3 点清理
-0 3 * * 0 cd /Users/jiangzhiwei/Documents/tl\ trading && make rotate-logs archive clean
+0 3 * * 0 cd /path/to/tl-trading && make rotate-logs archive clean
 
 # 或添加到 .git/hooks/pre-commit
 #!/bin/bash

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -45,10 +46,12 @@ def _resolve_panel(cfg) -> Path:
     p = Path(cfg.feature_dir) / f"panel_{cfg.timeframe}.parquet"
     if p.exists():
         return p
-    # worktree often has no local data — fall back to main checkout
-    alt = Path("/Users/jiangzhiwei/Documents/tl trading/data/features") / f"panel_{cfg.timeframe}.parquet"
-    if alt.exists():
-        return alt
+    # Optional fallback for git worktrees without local data
+    main_checkout = os.environ.get("TL_MAIN_CHECKOUT")
+    if main_checkout:
+        alt = Path(main_checkout) / "data" / "features" / f"panel_{cfg.timeframe}.parquet"
+        if alt.exists():
+            return alt
     raise FileNotFoundError(f"Panel not found: {p}")
 
 
@@ -283,8 +286,10 @@ def main(argv: list[str] | None = None) -> int:
         if not cands:
             cands = sorted(md.glob("ppo_lstm_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not cands:
-            alt = Path("/Users/jiangzhiwei/Documents/tl trading/models")
-            cands = sorted(alt.glob("ppo_lstm_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+            main_checkout = os.environ.get("TL_MAIN_CHECKOUT")
+            if main_checkout:
+                alt = Path(main_checkout) / "models"
+                cands = sorted(alt.glob("ppo_lstm_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not cands:
             raise FileNotFoundError("No model found; run without --skip-train")
         model_path = cands[0]

@@ -7,8 +7,8 @@
 
 OKX USDT 永续 · 横截面市场中性多 Agent 系统（规则策略 + 可选 RL）。
 
-- 仓库：`/Users/jiangzhiwei/Documents/tl trading`（包名 `tl_trading`）
-- GitHub：私有仓 WhiteCatNa（模型 zip 不入库）
+- 仓库：包名 `tl_trading`（根目录即工作区）
+- GitHub：`WhiteCatNa/tl-trading`（模型 zip 与行情数据不入库）
 
 ## 技术栈
 
@@ -67,7 +67,7 @@ OKX USDT 永续 · 横截面市场中性多 Agent 系统（规则策略 + 可选
 ## 常用命令
 
 ```bash
-cd "/Users/jiangzhiwei/Documents/tl trading"
+cd /path/to/tl-trading
 source .venv/bin/activate
 
 pytest -q

@@ -9,7 +9,7 @@ description = "OKX multi-coin cross-sectional market-neutral multi-agent trading
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "tl-trading" }]
+authors = [{ name = "WhiteCatNa" }]
 dependencies = [
   "numpy>=1.26",
   "pandas>=2.1",

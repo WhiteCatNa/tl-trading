@@ -120,7 +120,7 @@ def archive_old_json_csv(log_dir: Path, days: int = 30):
 
 ```bash
 # 添加到 Makefile 或 scripts/clean.sh
-cd "/Users/jiangzhiwei/Documents/tl trading"
+cd "$(git rev-parse --show-toplevel)"
 
 # 清理编译缓存
 find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null
